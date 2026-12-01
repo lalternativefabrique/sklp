@@ -18,12 +18,11 @@ import (
 // the exact same splice logic a local caller would, just via the mesh
 // listener instead of the local one — same port on both.
 //
-// The listener binds the service's DECLARED port, so a caller dials the port
-// the manifest names (postgres:5432, nats:4222) with nothing to discover —
-// the same property that makes the HTTP proxy usable by name alone, since
-// there the port is always 80. Two services on one node cannot declare the
-// same port: they share the controller's IP, so the second bind fails and is
-// reported, leaving that service reachable by HTTP and in-space as before.
+// The listener binds the port the service PUBLISHES with ports:, so a caller
+// dials the port the manifest names (nats:4222) with nothing to discover. Two
+// services on one node cannot publish the same port: they share the
+// controller's IP, so the second bind fails and is reported, leaving that
+// service reachable by HTTP and in-space as before.
 type tcpRouter struct {
 	ips []net.IP
 

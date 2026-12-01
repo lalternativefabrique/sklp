@@ -21,7 +21,8 @@ import (
 const controllerIngressBase = 21000
 
 // Reconciler polls, on an interval, EVERY persisted Space's manifest (what
-// SHOULD be registered, per its declared port:) against its live Supervisor
+// SHOULD be registered: port: for DNS and HTTP, a loopback ports: mapping of
+// that port for raw TCP) against its live Supervisor
 // snapshot (what IS actually Ready, and at which IP), and syncs the
 // Controller's registry to match. This is the pull side of the design: the
 // Controller discovers state on its own schedule, entirely independent of
@@ -227,9 +228,13 @@ func (r *Reconciler) reconcileSpace(space string, seen map[string]bool) []mesh.S
 		return nil
 	}
 	declaredPort := map[string]int{}
+	publishedPort := map[string]int{}
 	for _, svc := range services {
 		if svc.Port > 0 {
 			declaredPort[svc.Name] = svc.Port
+		}
+		if port, ok := svc.PublishedPort(); ok {
+			publishedPort[svc.Name] = port
 		}
 	}
 	if len(declaredPort) == 0 {
@@ -259,11 +264,9 @@ func (r *Reconciler) reconcileSpace(space string, seen map[string]bool) []mesh.S
 		hostPort := r.controllerPort(k)
 		sup.OpenControllerIngress(ss.Name, hostPort, containerPort)
 
-		if perr := r.ctrl.Put(space, ss.Name, "127.0.0.1", hostPort, containerPort); perr != nil {
-			// A failed TCP bind must not drop the service: HTTP and in-space
-			// access stay registered, only the raw-TCP path is missing. The
-			// router remembers the refusal, so this reports the clash once
-			// rather than on every tick.
+		if port, published := publishedPort[ss.Name]; !published {
+			r.ctrl.PutHTTP(space, ss.Name, "127.0.0.1", hostPort)
+		} else if perr := r.ctrl.Put(space, ss.Name, "127.0.0.1", hostPort, port); perr != nil {
 			fmt.Fprintf(os.Stderr, "netctrl: reconcile: %s keeps HTTP but has no TCP listener: %v\n", k, perr)
 		}
 		r.known[k] = true
