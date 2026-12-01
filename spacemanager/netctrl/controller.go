@@ -112,11 +112,10 @@ func (c *Controller) Peers() *PeerCache {
 // Put registers a service reachable at backendIP:backendPort. DNS + the
 // reverse proxy make it reachable over HTTP at <service>.<space>.internal,
 // and a dedicated TCP listener on declaredPort makes the same service
-// reachable as raw TCP too (Postgres, Redis, non-HTTP gRPC) without the
-// caller having to declare which kind of traffic it is.
+// reachable as raw TCP too (Postgres, Redis, non-HTTP gRPC).
 //
-// declaredPort is the port the service's manifest names, which is the port
-// callers dial — backendIP:backendPort is where the controller splices to
+// declaredPort is the host port the service's manifest publishes, which is
+// the port callers dial — backendIP:backendPort is where the controller splices to
 // and is an implementation detail no caller ever sees.
 //
 // Primitive (string, int) signature — rather than taking Endpoint directly —
@@ -129,11 +128,12 @@ func (c *Controller) Put(space, service, backendIP string, backendPort, declared
 	return c.tcp.Register(space, service, declaredPort, ep)
 }
 
-// PutHTTP registers a service for DNS and the HTTP proxy only, with no raw
-// TCP listener: the space gateway's in-netns port is the same in every space,
-// so a per-service TCP port on the controller would collide across spaces.
+// PutHTTP registers a service for DNS and the HTTP proxy only, closing any raw
+// TCP listener it held: a declared port is shared by every space on the node,
+// so only a service that publishes it gets one.
 func (c *Controller) PutHTTP(space, service, backendIP string, backendPort int) {
 	c.reg.Put(space, service, Endpoint{IP: backendIP, Port: backendPort})
+	c.tcp.Unregister(space, service)
 }
 
 // PutTCP opens a raw TCP listener on port splicing to backendIP:backendPort,

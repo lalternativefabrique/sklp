@@ -156,6 +156,27 @@ func servicePortMappings(svc Service) ([]PortMapping, error) {
 	return applyProxyProtocol(maps, svc.ProxyProtocol)
 }
 
+// PublishedPort is the host port a loopback ports: mapping publishes the
+// service's declared port on; ok is false when that port stays in the space.
+func (s Service) PublishedPort() (port int, ok bool) {
+	if s.Port == 0 {
+		return 0, false
+	}
+	maps, err := parsePortMappings(s.Ports)
+	if err != nil {
+		return 0, false
+	}
+	for _, m := range maps {
+		if m.UDP || m.Container != s.Port {
+			continue
+		}
+		if ip := net.ParseIP(m.BindHost); m.BindHost == "" || (ip != nil && ip.IsLoopback()) {
+			return m.Host, true
+		}
+	}
+	return 0, false
+}
+
 // parsePortMappings parses every entry of a service's ports list, failing on
 // the first malformed one so a bad spec is surfaced at deploy time, not silently
 // dropped. An empty list yields nil.

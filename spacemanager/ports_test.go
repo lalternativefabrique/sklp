@@ -142,3 +142,27 @@ func TestParsePortMappingRejectsRange(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestServicePublishedPort(t *testing.T) {
+	cases := []struct {
+		name  string
+		svc   Service
+		want  int
+		wantK bool
+	}{
+		{"declared only stays in the space", Service{Port: 5432}, 0, false},
+		{"loopback mapping publishes it", Service{Port: 4222, Ports: []string{"4222:4222"}}, 4222, true},
+		{"host port is the published one", Service{Port: 4222, Ports: []string{"14222:4222"}}, 14222, true},
+		{"explicit loopback bind", Service{Port: 4222, Ports: []string{"127.0.0.1:4222:4222"}}, 4222, true},
+		{"another container port", Service{Port: 4222, Ports: []string{"8222:8222"}}, 0, false},
+		{"wildcard bind owns its own listener", Service{Port: 443, Ports: []string{"0.0.0.0:443:443"}}, 0, false},
+		{"udp mapping", Service{Port: 7882, Ports: []string{"7882:7882/udp"}}, 0, false},
+		{"no declared port", Service{Ports: []string{"4222:4222"}}, 0, false},
+	}
+	for _, c := range cases {
+		got, ok := c.svc.PublishedPort()
+		if got != c.want || ok != c.wantK {
+			t.Errorf("%s: PublishedPort() = %d, %v; want %d, %v", c.name, got, ok, c.want, c.wantK)
+		}
+	}
+}

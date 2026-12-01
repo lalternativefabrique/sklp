@@ -1,8 +1,8 @@
 // Package netctrl is the Network Controller: a single process, external to
 // every Space, that owns all cross-Space traffic. No Space ever dials
 // another Space's real endpoint IP directly — every cross-Space call, HTTP
-// or raw TCP, is mediated here. A service becomes reachable purely by
-// declaring port: in its own manifest; there is no separate allow-list.
+// or raw TCP, is mediated here. port: makes a service reachable over HTTP by
+// name; raw TCP on that port is opened only when ports: publishes it.
 package netctrl
 
 import (

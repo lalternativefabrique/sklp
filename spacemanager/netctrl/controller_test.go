@@ -266,3 +266,22 @@ func TestController_DeleteRemovesDNSAndProxyAndTCP(t *testing.T) {
 		t.Fatalf("rcode = %d, want NXDOMAIN after Delete", r.Rcode)
 	}
 }
+
+func TestController_PutHTTPClosesTheTCPListener(t *testing.T) {
+	ctrl := startTestController(t, testDNSPort+9, testHTTPPort+9)
+
+	const publishedPort = 25439
+	if err := ctrl.Put("spaceB", "db", "127.0.0.1", 1, publishedPort); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	ctrl.PutHTTP("spaceB", "db", "127.0.0.1", 1)
+
+	conn, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(publishedPort)), time.Second)
+	if err == nil {
+		conn.Close()
+		t.Fatalf("port %d still accepts connections after PutHTTP", publishedPort)
+	}
+	if _, ok := ctrl.reg.Lookup("spaceB", "db"); !ok {
+		t.Fatal("PutHTTP dropped the service from the registry")
+	}
+}
