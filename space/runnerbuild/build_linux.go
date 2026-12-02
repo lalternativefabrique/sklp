@@ -203,7 +203,7 @@ func Build(ctx context.Context, cacheRoot, baseRootfs string, r runnerimage.Runn
 	// Cache hit: the recipe already built (by us, just now, or an earlier
 	// call before this lock existed). The rootfs is on disk; return it.
 	if _, err := os.Stat(lo.sentinel); err == nil {
-		MarkUsed(cacheRoot, hash, time.Now())
+		MarkUsed(cacheRoot, hash, recipeHash, time.Now())
 		return res, nil
 	}
 
@@ -260,7 +260,7 @@ func Build(ctx context.Context, cacheRoot, baseRootfs string, r runnerimage.Runn
 		res.Unlock()
 		return failed, err
 	}
-	MarkBuilt(cacheRoot, hash, time.Now())
+	MarkBuilt(cacheRoot, hash, recipeHash, time.Now())
 	return res, nil
 }
 

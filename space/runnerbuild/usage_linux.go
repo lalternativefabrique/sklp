@@ -35,26 +35,31 @@ type Usage struct {
 	// WalkDir of ~75k inodes per entry (~0.5s per pass on a warm NVMe, worse
 	// on a CI node's disk with a cold page cache).
 	Size int64 `json:"size"`
+	// Recipe is the space.yaml hash before the baked binaries are folded in.
+	// Two entries sharing it differ only by their sklp/skt build, so the older
+	// one is a stranded generation the collector reclaims before any entry
+	// another recipe still uses.
+	Recipe string `json:"recipe,omitempty"`
 }
 
 // MarkUsed stamps the rootfs keyed by hash as used at now, carrying forward the
 // size already recorded so a cache hit does not re-measure the tree.
 // Best-effort: a failed stamp costs the entry its LRU position (it falls back
 // to mtime), never the build.
-func MarkUsed(cacheRoot, hash string, now time.Time) {
+func MarkUsed(cacheRoot, hash, recipe string, now time.Time) {
 	dir := filepath.Dir(layoutFor(cacheRoot, hash).rootfs)
 	var size int64
 	if prev, ok := ReadUsage(dir); ok {
 		size = prev.Size
 	}
-	writeUsage(dir, Usage{Hash: hash, LastUsed: now, Size: size})
+	writeUsage(dir, Usage{Hash: hash, LastUsed: now, Size: size, Recipe: recipe})
 }
 
 // MarkBuilt stamps a freshly built rootfs, measuring it once. Separate from
 // MarkUsed because this is the only moment the size is not yet known.
-func MarkBuilt(cacheRoot, hash string, now time.Time) {
+func MarkBuilt(cacheRoot, hash, recipe string, now time.Time) {
 	dir := filepath.Dir(layoutFor(cacheRoot, hash).rootfs)
-	writeUsage(dir, Usage{Hash: hash, LastUsed: now, Size: treeBytes(dir)})
+	writeUsage(dir, Usage{Hash: hash, LastUsed: now, Size: treeBytes(dir), Recipe: recipe})
 }
 
 func writeUsage(dir string, u Usage) {

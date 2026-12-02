@@ -92,7 +92,7 @@ func TestMarkUsed_StampsOnReuse(t *testing.T) {
 	}
 
 	want := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
-	MarkUsed(root, hash, want)
+	MarkUsed(root, hash, "", want)
 
 	got, ok := ReadUsage(entryDir(root, hash))
 	if !ok {
@@ -103,5 +103,18 @@ func TestMarkUsed_StampsOnReuse(t *testing.T) {
 	}
 	if got.Hash != hash {
 		t.Errorf("Hash = %q, want %q", got.Hash, hash)
+	}
+}
+
+func TestMarkUsed_RecordsRecipe(t *testing.T) {
+	root := t.TempDir()
+	const hash = "abc123"
+	if err := os.MkdirAll(entryDir(root, hash), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	MarkUsed(root, hash, "recipe-a", time.Now())
+	got, ok := ReadUsage(entryDir(root, hash))
+	if !ok || got.Recipe != "recipe-a" {
+		t.Fatalf("usage = %+v, %v; want recipe-a", got, ok)
 	}
 }

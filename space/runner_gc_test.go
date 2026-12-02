@@ -313,3 +313,86 @@ func TestCollectRunner_KeepsTheRunsOwnEntryWhenPinnedEntriesFillTheBudget(t *tes
 		t.Fatal("evicted the rootfs the finishing run just used; the next run rebuilds it from scratch")
 	}
 }
+
+func setRecipe(t *testing.T, dir, recipe string) {
+	t.Helper()
+	path := filepath.Join(dir, ".usage")
+	blob, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var u map[string]any
+	if err := json.Unmarshal(blob, &u); err != nil {
+		t.Fatal(err)
+	}
+	u["recipe"] = recipe
+	if blob, err = json.Marshal(u); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, blob, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// One host runs the CI of several repos. A sklp upgrade strands the previous
+// build of every recipe; those must go before the live entry of a repo that
+// simply ran less recently, or that repo rebuilds from scratch on its next run.
+func TestCollectRunner_EvictsSupersededGenerationBeforeAnotherRecipe(t *testing.T) {
+	root := t.TempDir()
+	now := time.Now()
+	setRecipe(t, mkRunnerEntry(t, root, "other-repo", 4096, true, now.Add(-72*time.Hour)), "recipe-b")
+	setRecipe(t, mkRunnerEntry(t, root, "old-gen", 4096, true, now.Add(-24*time.Hour)), "recipe-a")
+	setRecipe(t, mkRunnerEntry(t, root, "new-gen", 4096, true, now), "recipe-a")
+
+	res, err := collectRunnerIn(root, RunnerGCOpts{MaxBytes: 9000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := removedHashes(res)
+	if len(got) != 1 || !got["old-gen"] {
+		t.Fatalf("removed=%v, want only old-gen", got)
+	}
+	if reason := res.Removed[0].EvictionReason(); reason != "superseded by a newer build of the same recipe" {
+		t.Errorf("reason = %q", reason)
+	}
+}
+
+// Within budget a superseded generation stays: a CLI rollback hits it warm.
+func TestCollectRunner_KeepsSupersededGenerationWithinBudget(t *testing.T) {
+	root := t.TempDir()
+	now := time.Now()
+	setRecipe(t, mkRunnerEntry(t, root, "old-gen", 4096, true, now.Add(-24*time.Hour)), "recipe-a")
+	setRecipe(t, mkRunnerEntry(t, root, "new-gen", 4096, true, now), "recipe-a")
+
+	res, err := collectRunnerIn(root, RunnerGCOpts{MaxBytes: 1 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Removed) != 0 {
+		t.Fatalf("removed=%v, want none", removedHashes(res))
+	}
+}
+
+// A newer build that died before its sentinel replaces nothing: the older
+// built entry of the same recipe is still the one the next run would hit.
+func TestCollectRunner_PartialBuildDoesNotSupersede(t *testing.T) {
+	root := t.TempDir()
+	now := time.Now()
+	setRecipe(t, mkRunnerEntry(t, root, "other-repo", 4096, true, now.Add(-72*time.Hour)), "recipe-b")
+	setRecipe(t, mkRunnerEntry(t, root, "built", 4096, true, now.Add(-24*time.Hour)), "recipe-a")
+	setRecipe(t, mkRunnerEntry(t, root, "partial", 4096, false, now), "recipe-a")
+
+	res, err := collectRunnerIn(root, RunnerGCOpts{Partial: true, MaxBytes: 1 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := removedHashes(res)
+	if len(got) != 1 || !got["partial"] {
+		t.Fatalf("removed=%v, want only partial", got)
+	}
+	for _, r := range res.Kept {
+		if r.Superseded {
+			t.Errorf("%s marked superseded by a partial build", r.Hash)
+		}
+	}
+}

@@ -14,16 +14,13 @@ import (
 
 const runnerDirName = "runner"
 
-// defaultRunnerBudget bounds the total size of built runner rootfs trees.
-// Measured at 1.7-2.5 GiB each for this repo's own space.yaml (a full base copy
-// plus the recipe's apt packages and Go tools). The cache key folds in the
-// baked sklp binary, so every CLI upgrade on a node strands the entire previous
-// set: without a ceiling the tree grows without bound and only a manual
-// `sklp clean` — which also destroys the rootfs in use, forcing a full rebuild
-// on the next run — ever reclaims it. 8 GiB holds the live entry plus two or
-// three recent ones, so a rollback or a branch on an older space.yaml still
-// hits warm, while a stale generation cannot outlive a few runs.
-const defaultRunnerBudget int64 = 8 << 30
+// defaultRunnerBudget bounds the total size of built runner rootfs trees. One
+// host runs the CI of several repos, each with its own space.yaml and a rootfs
+// of 1-4 GiB (a recipe with gcc and ffmpeg measures 3.95 GiB). At 8 GiB
+// two repos' rebuilds evicted a third repo's live entry within the hour, so
+// each of its runs rebuilt from scratch. 16 GiB holds the live entry of every
+// repo in rotation; stranded generations go first (see supersededFirst).
+const defaultRunnerBudget int64 = 16 << 30
 
 // DefaultRunnerBudget exposes the resolved ceiling so the CLI's default matches
 // what an automatic end-of-run collection uses.
@@ -59,6 +56,25 @@ type RunnerEntry struct {
 	// LastUsed is the recorded usage stamp, falling back to the directory mtime
 	// for entries built before the sidecar existed.
 	LastUsed time.Time
+	// Recipe is the space.yaml hash recorded at build time, empty for entries
+	// built before it was recorded.
+	Recipe string
+	// Superseded is true when a more recently used built entry shares Recipe:
+	// this one only differs by an older sklp/skt build and no run will hit it
+	// again unless the CLI is rolled back.
+	Superseded bool
+}
+
+// EvictionReason says why the collector removed r.
+func (r RunnerEntry) EvictionReason() string {
+	switch {
+	case !r.Built:
+		return "partial build, unusable"
+	case r.Superseded:
+		return "superseded by a newer build of the same recipe"
+	default:
+		return "over budget, least recently used"
+	}
 }
 
 // RunnerGCOpts selects what a collection pass reclaims.
@@ -104,7 +120,7 @@ func scanRunnerEntries(root string) ([]RunnerEntry, error) {
 		_, serr := os.Stat(filepath.Join(r.Path, ".built"))
 		r.Built = serr == nil
 		if u, ok := runnerbuild.ReadUsage(r.Path); ok {
-			r.LastUsed, r.Size = u.LastUsed, u.Size
+			r.LastUsed, r.Size, r.Recipe = u.LastUsed, u.Size, u.Recipe
 		}
 		// Only entries predating the sidecar (or a partial build, which records
 		// no size) pay the walk. The collector runs after every pipeline, and a
@@ -121,7 +137,33 @@ func scanRunnerEntries(root string) ([]RunnerEntry, error) {
 		out = append(out, r)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].LastUsed.Before(out[j].LastUsed) })
+	markSuperseded(out)
 	return out, nil
+}
+
+// markSuperseded flags every built entry that a more recently used built entry
+// of the same recipe replaced. entries must be sorted LRU-first.
+func markSuperseded(entries []RunnerEntry) {
+	newest := map[string]int{}
+	for i, r := range entries {
+		if r.Built && r.Recipe != "" {
+			newest[r.Recipe] = i
+		}
+	}
+	for i := range entries {
+		r := &entries[i]
+		if j, ok := newest[r.Recipe]; ok && r.Built && j != i {
+			r.Superseded = true
+		}
+	}
+}
+
+// supersededFirst orders eviction candidates so stranded generations go before
+// any entry a recipe still uses, keeping LRU order within each group.
+func supersededFirst(entries []RunnerEntry) {
+	sort.SliceStable(entries, func(i, j int) bool {
+		return entries[i].Superseded && !entries[j].Superseded
+	})
 }
 
 // CollectRunner reclaims built runner rootfs trees under <cacheRoot>/runner.
@@ -201,7 +243,7 @@ func collectRunnerIn(root string, opts RunnerGCOpts) (RunnerGCResult, error) {
 			res.Kept = survivors
 			return res, nil
 		}
-		// survivors is LRU-first (scan sorts by LastUsed ascending).
+		supersededFirst(survivors)
 		var kept []RunnerEntry
 		for _, r := range survivors {
 			if cold > room {
@@ -230,4 +272,7 @@ func collectRunnerAfterRun(out io.Writer, keep ...string) {
 	}
 	fmt.Fprintf(out, "runner cache: reclaimed %s from %d stale rootfs(es)\n",
 		humanToolcacheBytes(res.ReclaimedFor), len(res.Removed))
+	for _, r := range res.Removed {
+		fmt.Fprintf(out, "  %s  %s  %s\n", r.Hash, humanToolcacheBytes(r.Size), r.EvictionReason())
+	}
 }
