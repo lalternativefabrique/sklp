@@ -27,7 +27,7 @@ func cacheGCCommand() cli.Command {
 		Flags: []cli.Flag{
 			{Name: "dry-run", Type: cli.BoolFlag, Usage: "report what would be reclaimed without removing anything"},
 			{Name: "max-size", Type: cli.StringFlag, StringDefault: "", Usage: "LRU budget for ci-toolcache, e.g. 12G (0 disables; default 12G)"},
-			{Name: "runner-max-size", Type: cli.StringFlag, StringDefault: "", Usage: "LRU budget for built runner rootfs trees, e.g. 8G (0 disables; default 8G)"},
+			{Name: "runner-max-size", Type: cli.StringFlag, StringDefault: "", Usage: "LRU budget for built runner rootfs trees, e.g. 16G (0 disables; default 16G)"},
 		},
 		Run: func(_ context.Context, args cli.Args) int {
 			max, err := parseCacheSize(args.String("max-size"))
@@ -153,11 +153,7 @@ func runRunnerGC(out, errOut io.Writer, opts space.RunnerGCOpts) int {
 		verb = "would reclaim"
 	}
 	for _, r := range res.Removed {
-		reason := "over budget, least recently used"
-		if !r.Built {
-			reason = "partial build, unusable"
-		}
-		fmt.Fprintf(out, "  %-32s %10s  %s\n", r.Hash, humanBytes(r.Size), reason)
+		fmt.Fprintf(out, "  %-32s %10s  %s\n", r.Hash, humanBytes(r.Size), r.EvictionReason())
 	}
 	fmt.Fprintf(out, "runner cache: %s %s from %d rootfs(es), %d kept\n",
 		verb, humanBytes(res.ReclaimedFor), len(res.Removed), len(res.Kept))

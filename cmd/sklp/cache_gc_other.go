@@ -23,7 +23,7 @@ func cacheGCCommand() cli.Command {
 		Flags: []cli.Flag{
 			{Name: "dry-run", Type: cli.BoolFlag, Usage: "report what would be reclaimed without removing anything"},
 			{Name: "max-size", Type: cli.StringFlag, StringDefault: "", Usage: "LRU budget for ci-toolcache, e.g. 12G (0 disables; default 12G)"},
-			{Name: "runner-max-size", Type: cli.StringFlag, StringDefault: "", Usage: "LRU budget for built runner rootfs trees, e.g. 8G (0 disables; default 8G)"},
+			{Name: "runner-max-size", Type: cli.StringFlag, StringDefault: "", Usage: "LRU budget for built runner rootfs trees, e.g. 16G (0 disables; default 16G)"},
 		},
 		Run: func(_ context.Context, _ cli.Args) int {
 			fmt.Fprintf(os.Stderr, "sklp cache gc: needs a Linux node (running on %s)\n", runtime.GOOS)
