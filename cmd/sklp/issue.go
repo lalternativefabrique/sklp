@@ -1,4 +1,4 @@
-// issue.go implements `sklp issue {list,new,show,edit,status,promote,gh-*}`.
+// issue.go implements `sklp issue {list,new,show,edit,status,remind,promote,gh-*}`.
 // Issues are the actionable work unit devs care about — this is the
 // terminal-facing entry point for the issue bounded context.
 package main
@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -49,6 +50,9 @@ type issueItem struct {
 	TrackerExternalID string     `json:"tracker_external_id,omitempty"`
 	TrackerURL        string     `json:"tracker_url,omitempty"`
 	ClosedReason      string     `json:"closed_reason,omitempty"`
+	RemindAt          *time.Time `json:"remind_at,omitempty"`
+	RemindEverySecs   int64      `json:"remind_every_seconds,omitempty"`
+	LastRemindedAt    *time.Time `json:"last_reminded_at,omitempty"`
 	StartedAt         *time.Time `json:"started_at,omitempty"`
 	ClosedAt          *time.Time `json:"closed_at,omitempty"`
 	CreatedAt         time.Time  `json:"created_at"`
@@ -84,7 +88,7 @@ func issueCommand() cli.Command {
 	idPos := []cli.Positional{{Name: "id", Required: true}}
 	return cli.Command{
 		Name:  "issue",
-		Short: "Manage project issues (list | new | show | edit | status | promote | gh-*)",
+		Short: "Manage project issues (list | new | show | edit | status | remind | promote | gh-*)",
 		Long:  "Valid types: bug, feature, task, other. Valid statuses: backlog, in_progress, done, wontfix.",
 		Sub: []cli.Command{
 			{Name: "list", Short: "List issues for a project or stack", Flags: issueListFlags(), Run: run(issueList)},
@@ -92,6 +96,7 @@ func issueCommand() cli.Command {
 			{Name: "show", Short: "Show details of a single issue", Flags: []cli.Flag{issueProjectFlag, issueJSONFlag}, Positionals: idPos, Run: run(issueShow)},
 			{Name: "edit", Short: "Update title/body/type of an issue", Flags: issueEditFlags(), Positionals: idPos, Run: run(issueEdit)},
 			{Name: "status", Short: "Change an issue's workflow status", Flags: issueStatusFlags(), Positionals: []cli.Positional{{Name: "id", Required: true}, {Name: "status", Required: true}}, Run: run(issueStatus)},
+			{Name: "remind", Short: "Set or clear an issue's reminder (-in 3d | -at <RFC3339>, -every <dur>, -clear)", Flags: issueRemindFlags(), Positionals: idPos, Run: run(issueRemind)},
 			{Name: "promote", Short: "Promote a feedback into an issue", Flags: issuePromoteFlags(), Positionals: []cli.Positional{{Name: "feedback-id", Required: true}}, Run: run(issuePromote)},
 			{Name: "gh-link", Short: "Open a GitHub mirror issue for the issue", Flags: issueGhFlags(), Positionals: idPos, Run: gh("")},
 			{Name: "gh-close", Short: "Close the linked GitHub issue (mirror state only)", Flags: issueGhFlags(), Positionals: idPos, Run: gh("/close")},
@@ -140,6 +145,17 @@ func issueStatusFlags() []cli.Flag {
 	return []cli.Flag{
 		issueProjectFlag,
 		{Name: "reason", Type: cli.StringFlag, Usage: "closed_reason (used when status closes the issue)"},
+		issueJSONFlag,
+	}
+}
+
+func issueRemindFlags() []cli.Flag {
+	return []cli.Flag{
+		issueProjectFlag,
+		{Name: "in", Type: cli.StringFlag, Usage: "remind after this delay (e.g. 3d, 12h, 2w)"},
+		{Name: "at", Type: cli.StringFlag, Usage: "remind at this time (RFC3339)"},
+		{Name: "every", Type: cli.StringFlag, Usage: "repeat at this interval (1h to 365d); alone, the first reminder fires after one interval"},
+		{Name: "clear", Type: cli.BoolFlag, Usage: "remove the reminder"},
 		issueJSONFlag,
 	}
 }
@@ -498,6 +514,137 @@ func issueStatus(iio *issueIO, args cli.Args) error {
 	return printIssueResult(iio, body, args.Bool("json"), "status updated")
 }
 
+func issueRemind(iio *issueIO, args cli.Args) error {
+	issueID := firstArg(args, 0)
+	if issueID == "" {
+		return errors.New("usage: sklp issue remind <id> (-in <dur> | -at <RFC3339> | -every <dur> | -clear) [flags]")
+	}
+
+	project := pickProject(args.String("project"))
+	if project == "" {
+		return errors.New("specify --project or set SKLP_PROJECT")
+	}
+
+	clearing := args.Bool("clear")
+	payload, err := reminderPayload(time.Now(), args.String("in"), args.String("at"), args.String("every"), clearing)
+	if err != nil {
+		return err
+	}
+
+	cli, err := resolveClient()
+	if err != nil {
+		return err
+	}
+
+	path := "/api/projects/" + url.PathEscape(project) + "/issues/" + url.PathEscape(issueID) + "/reminder"
+	var (
+		body   []byte
+		status int
+	)
+	if clearing {
+		body, status, err = cli.Delete(context.Background(), path)
+	} else {
+		body, status, err = cli.Post(context.Background(), path, payload)
+	}
+	if err != nil {
+		return wrapAPIError(err, status)
+	}
+
+	if args.Bool("json") {
+		return printIssueResult(iio, body, true, "")
+	}
+	var resp issueItem
+	_ = json.Unmarshal(body, &resp)
+	switch {
+	case clearing:
+		fmt.Fprintf(iio.Stdout, "reminder cleared on issue %s\n", issueID)
+	case resp.RemindAt != nil:
+		fmt.Fprintf(iio.Stdout, "reminder set on issue %s for %s%s\n", issueID, resp.RemindAt.Local().Format(time.RFC3339), everySuffix(resp.RemindEverySecs))
+	default:
+		fmt.Fprintf(iio.Stdout, "reminder set on issue %s\n", issueID)
+	}
+	return nil
+}
+
+func reminderPayload(now time.Time, in, at, every string, clear bool) (map[string]any, error) {
+	if clear {
+		if in != "" || at != "" || every != "" {
+			return nil, errors.New("-clear cannot be combined with -in, -at or -every")
+		}
+		return nil, nil
+	}
+	if in != "" && at != "" {
+		return nil, errors.New("-in and -at are mutually exclusive")
+	}
+
+	var everyDur time.Duration
+	if every != "" {
+		d, err := parseSpan(every)
+		if err != nil {
+			return nil, fmt.Errorf("-every: %w", err)
+		}
+		everyDur = d
+	}
+
+	var remindAt time.Time
+	switch {
+	case in != "":
+		d, err := parseSpan(in)
+		if err != nil {
+			return nil, fmt.Errorf("-in: %w", err)
+		}
+		remindAt = now.Add(d)
+	case at != "":
+		t, err := time.Parse(time.RFC3339, at)
+		if err != nil {
+			return nil, fmt.Errorf("-at: want RFC3339 (e.g. 2026-12-10T09:00:00+01:00): %w", err)
+		}
+		remindAt = t
+	case everyDur > 0:
+		remindAt = now.Add(everyDur)
+	default:
+		return nil, errors.New("specify -in, -at, -every or -clear")
+	}
+
+	payload := map[string]any{"remind_at": remindAt.UTC().Format(time.RFC3339)}
+	if everyDur > 0 {
+		payload["remind_every_seconds"] = int64(everyDur / time.Second)
+	}
+	return payload, nil
+}
+
+// parseSpan accepts Go durations plus whole days (3d) and weeks (2w).
+func parseSpan(s string) (time.Duration, error) {
+	s = strings.TrimSpace(s)
+	if n := len(s); n > 1 && (s[n-1] == 'd' || s[n-1] == 'w') {
+		v, err := strconv.Atoi(s[:n-1])
+		if err != nil || v <= 0 {
+			return 0, fmt.Errorf("invalid duration %q", s)
+		}
+		day := 24 * time.Hour
+		if s[n-1] == 'w' {
+			day *= 7
+		}
+		return time.Duration(v) * day, nil
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("invalid duration %q (e.g. 3d, 12h, 2w)", s)
+	}
+	return d, nil
+}
+
+func everySuffix(secs int64) string {
+	if secs <= 0 {
+		return ""
+	}
+	d := time.Duration(secs) * time.Second
+	if d%(24*time.Hour) == 0 {
+		return fmt.Sprintf(", every %dd", d/(24*time.Hour))
+	}
+	return ", every " + d.String()
+}
+
 func issuePromote(iio *issueIO, args cli.Args) error {
 	feedbackID := firstArg(args, 0)
 	if feedbackID == "" {
@@ -712,6 +859,9 @@ func renderIssueShow(w io.Writer, it *issueItem) {
 	}
 	if it.ClosedReason != "" {
 		fmt.Fprintf(tw, "Closed reason:\t%s\n", it.ClosedReason)
+	}
+	if it.RemindAt != nil {
+		fmt.Fprintf(tw, "Reminder:\t%s%s\n", it.RemindAt.Format(time.RFC3339), everySuffix(it.RemindEverySecs))
 	}
 	if it.StartedAt != nil {
 		fmt.Fprintf(tw, "Started:\t%s\n", it.StartedAt.Format(time.RFC3339))
