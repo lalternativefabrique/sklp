@@ -439,3 +439,135 @@ func TestIssueGhTracker_PostsClose(t *testing.T) {
 func writeFile(path, contents string) error {
 	return os.WriteFile(path, []byte(contents), 0o600)
 }
+
+func TestIssueRemind_PostsIn(t *testing.T) {
+	var seenMethod, seenPath string
+	var seenBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenMethod, seenPath = r.Method, r.URL.Path
+		_ = json.NewDecoder(r.Body).Decode(&seenBody)
+		_, _ = w.Write([]byte(`{"id":"i-1","remind_at":"2030-01-04T09:00:00Z","remind_every_seconds":604800}`))
+	}))
+	defer srv.Close()
+	writeAPIConfig(t, srv.URL)
+
+	out := &bytes.Buffer{}
+	iio := &issueIO{Stdout: out, Stderr: io.Discard}
+	before := time.Now()
+	if err := issueRemind(iio, issueArgs(t, "remind", "--project", "p1", "i-1", "-in", "3d", "-every", "1w")); err != nil {
+		t.Fatalf("remind: %v", err)
+	}
+	if seenMethod != http.MethodPost || seenPath != "/api/projects/p1/issues/i-1/reminder" {
+		t.Fatalf("wrong call: %s %s", seenMethod, seenPath)
+	}
+	at, err := time.Parse(time.RFC3339, seenBody["remind_at"].(string))
+	if err != nil {
+		t.Fatalf("remind_at: %v", err)
+	}
+	if d := at.Sub(before); d < 72*time.Hour-time.Second || d > 72*time.Hour+time.Minute {
+		t.Fatalf("remind_at not ~3d ahead: %v", d)
+	}
+	if seenBody["remind_every_seconds"].(float64) != 604800 {
+		t.Fatalf("bad every: %#v", seenBody)
+	}
+	if !strings.Contains(out.String(), "reminder set on issue i-1") || !strings.Contains(out.String(), "every 7d") {
+		t.Fatalf("output: %s", out.String())
+	}
+}
+
+func TestIssueRemind_ClearDeletes(t *testing.T) {
+	var seenMethod, seenPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenMethod, seenPath = r.Method, r.URL.Path
+		_, _ = w.Write([]byte(`{"id":"i-1"}`))
+	}))
+	defer srv.Close()
+	writeAPIConfig(t, srv.URL)
+
+	out := &bytes.Buffer{}
+	iio := &issueIO{Stdout: out, Stderr: io.Discard}
+	if err := issueRemind(iio, issueArgs(t, "remind", "--project", "p1", "-clear", "i-1")); err != nil {
+		t.Fatalf("remind -clear: %v", err)
+	}
+	if seenMethod != http.MethodDelete || seenPath != "/api/projects/p1/issues/i-1/reminder" {
+		t.Fatalf("wrong call: %s %s", seenMethod, seenPath)
+	}
+}
+
+func TestIssueRemind_JSONEchoesIssue(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"id":"i-1","remind_at":"2030-01-04T09:00:00Z"}`))
+	}))
+	defer srv.Close()
+	writeAPIConfig(t, srv.URL)
+
+	out := &bytes.Buffer{}
+	iio := &issueIO{Stdout: out, Stderr: io.Discard}
+	if err := issueRemind(iio, issueArgs(t, "remind", "--project", "p1", "-json", "-at", "2030-01-04T09:00:00Z", "i-1")); err != nil {
+		t.Fatalf("remind: %v", err)
+	}
+	if strings.TrimSpace(out.String()) != `{"id":"i-1","remind_at":"2030-01-04T09:00:00Z"}` {
+		t.Fatalf("json output: %s", out.String())
+	}
+}
+
+func TestReminderPayload_Validation(t *testing.T) {
+	now := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name            string
+		in, at, every   string
+		clear           bool
+		wantErr, wantAt string
+		wantEvery       int64
+	}{
+		{name: "nothing", wantErr: "specify -in"},
+		{name: "in and at", in: "1d", at: "2030-01-02T00:00:00Z", wantErr: "mutually exclusive"},
+		{name: "clear with in", in: "1d", clear: true, wantErr: "cannot be combined"},
+		{name: "bad in", in: "soon", wantErr: "invalid duration"},
+		{name: "zero days", in: "0d", wantErr: "invalid duration"},
+		{name: "bad at", at: "tomorrow", wantErr: "RFC3339"},
+		{name: "hours", in: "12h", wantAt: "2030-01-01T12:00:00Z"},
+		{name: "weeks", in: "2w", wantAt: "2030-01-15T00:00:00Z"},
+		{name: "every alone", every: "1d", wantAt: "2030-01-02T00:00:00Z", wantEvery: 86400},
+		{name: "at keeps zone", at: "2030-01-02T09:00:00+01:00", wantAt: "2030-01-02T08:00:00Z"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, err := reminderPayload(now, tc.in, tc.at, tc.every, tc.clear)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("want error %q, got %v", tc.wantErr, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected: %v", err)
+			}
+			if p["remind_at"] != tc.wantAt {
+				t.Fatalf("remind_at = %v, want %s", p["remind_at"], tc.wantAt)
+			}
+			if got, _ := p["remind_every_seconds"].(int64); got != tc.wantEvery {
+				t.Fatalf("every = %d, want %d", got, tc.wantEvery)
+			}
+		})
+	}
+}
+
+func TestIssueShow_JSONKeepsReminder(t *testing.T) {
+	items := sampleIssues()
+	items[0]["remind_at"] = "2030-01-04T09:00:00Z"
+	items[0]["remind_every_seconds"] = 86400
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(items)
+	}))
+	defer srv.Close()
+	writeAPIConfig(t, srv.URL)
+
+	out := &bytes.Buffer{}
+	iio := &issueIO{Stdout: out, Stderr: io.Discard}
+	if err := issueShow(iio, issueArgs(t, "show", "--project", "p1", "-json", "id-aaaaaaaa-1111")); err != nil {
+		t.Fatalf("show: %v", err)
+	}
+	if !strings.Contains(out.String(), `"remind_at": "2030-01-04T09:00:00Z"`) || !strings.Contains(out.String(), `"remind_every_seconds": 86400`) {
+		t.Fatalf("show -json dropped the reminder: %s", out.String())
+	}
+}
