@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"syscall"
 
+	"github.com/lalternativefabrique/sklp/space/pinned"
 	"github.com/landlock-lsm/go-landlock/landlock"
 )
 
@@ -39,6 +40,10 @@ func applyNetworkIsolation(attr *syscall.SysProcAttr, spec sandboxSpec) {
 func applyParentDeathSignal(attr *syscall.SysProcAttr) {
 	attr.Pdeathsig = syscall.SIGKILL
 }
+
+// startChild starts a sandboxed child from a thread that outlives it, so its
+// Pdeathsig fires on sklp's death and never on a Go runtime thread exit.
+func startChild(cmd *exec.Cmd) error { return pinned.Start(cmd) }
 
 // isNetnsPermError matches EPERM / EINVAL from a failed unshare on
 // hosts without CAP_SYS_ADMIN or with userns nesting disabled.
