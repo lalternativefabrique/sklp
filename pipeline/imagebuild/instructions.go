@@ -13,11 +13,13 @@ import (
 // the source paths (relative to the context or the from-stage rootfs); Dst is
 // the destination path in the current stage's rootfs.
 type CopySpec struct {
-	From  string   // stage ref for --from=, "" = host build context
-	Chown string   // --chown=uid:gid (optional; "" = preserve)
-	Chmod string   // --chmod=<octal> (optional; "" = preserve)
-	Srcs  []string // one or more source paths
-	Dst   string   // destination path
+	From  string // stage ref for --from=, "" = host build context
+	Chown string // --chown=uid:gid (optional; "" = preserve)
+	Chmod string // --chmod=<octal> (optional; "" = preserve)
+	// Checksum is ADD's --checksum=sha256:<hex> for a URL source.
+	Checksum string
+	Srcs     []string // one or more source paths
+	Dst      string   // destination path
 }
 
 // parseCopy parses `COPY [--from=X] [--chown=U:G] src... dst`. Docker allows
@@ -38,6 +40,8 @@ func ParseCopy(args string) (CopySpec, error) {
 			if _, err := strconv.ParseUint(c.Chmod, 8, 32); err != nil {
 				return CopySpec{}, fmt.Errorf("COPY --chmod=%q: only octal modes are supported", c.Chmod)
 			}
+		case strings.HasPrefix(f, "--checksum="):
+			c.Checksum = strings.TrimPrefix(f, "--checksum=")
 		case f == "--link" || strings.HasPrefix(f, "--link="):
 		case strings.HasPrefix(f, "--"):
 			return CopySpec{}, fmt.Errorf("COPY: unsupported flag %q", f)
@@ -145,26 +149,53 @@ func parseMount(spec string) (SecretMount, *CacheMount, error) {
 	return m, nil, nil
 }
 
-// parseExec parses an ENTRYPOINT/CMD value, supporting both the JSON exec form
-// (["a","b"]) and the shell form (a b). Returns the argv.
-func ParseExec(args string) []string {
+// DefaultShell is the shell a shell-form instruction runs under until a SHELL
+// instruction replaces it.
+var DefaultShell = []string{"/bin/sh", "-c"}
+
+// ExecForm returns the argv of a JSON exec-form value (["a","b"]).
+func ExecForm(args string) ([]string, bool) {
 	s := strings.TrimSpace(args)
-	if strings.HasPrefix(s, "[") {
-		// crude JSON array parse: split on quotes; good enough for the measured
-		// Dockerfiles (no escaped quotes inside argv).
-		inner := strings.TrimSuffix(strings.TrimPrefix(s, "["), "]")
-		var out []string
-		for _, part := range strings.Split(inner, ",") {
-			part = strings.TrimSpace(part)
-			part = strings.Trim(part, `"`)
-			if part != "" {
-				out = append(out, part)
-			}
-		}
-		return out
+	if !strings.HasPrefix(s, "[") {
+		return nil, false
 	}
-	// Shell form: run via sh -c.
-	return []string{"/bin/sh", "-c", s}
+	var argv []string
+	if err := json.Unmarshal([]byte(s), &argv); err != nil {
+		return nil, false
+	}
+	return argv, true
+}
+
+// ParseShell parses a SHELL instruction, which Docker accepts in exec form only.
+func ParseShell(args string) ([]string, error) {
+	argv, ok := ExecForm(args)
+	if !ok || len(argv) == 0 {
+		return nil, fmt.Errorf(`SHELL needs a JSON array, e.g. SHELL ["/bin/bash", "-c"]`)
+	}
+	return argv, nil
+}
+
+// ParseVolume parses a VOLUME instruction: a JSON array or space-separated paths.
+func ParseVolume(args string) []string {
+	if argv, ok := ExecForm(args); ok {
+		return argv
+	}
+	return strings.Fields(args)
+}
+
+// ParseExec parses an ENTRYPOINT/CMD value under the default shell.
+func ParseExec(args string) []string { return ParseExecShell(args, nil) }
+
+// ParseExecShell parses an ENTRYPOINT/CMD value: the JSON exec form is the
+// argv, the shell form runs under shell (DefaultShell when nil).
+func ParseExecShell(args string, shell []string) []string {
+	if argv, ok := ExecForm(args); ok {
+		return argv
+	}
+	if len(shell) == 0 {
+		shell = DefaultShell
+	}
+	return append(append([]string{}, shell...), strings.TrimSpace(args))
 }
 
 // EnvVar is one parsed KEY=value pair from an ENV (or LABEL) instruction.

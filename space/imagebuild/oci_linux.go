@@ -274,12 +274,24 @@ type imageWithHealth struct {
 type configWithHealth struct {
 	ocispec.ImageConfig
 	Healthcheck *parse.Healthcheck `json:"Healthcheck,omitempty"`
+	OnBuild     []string           `json:"OnBuild,omitempty"`
+	Shell       []string           `json:"Shell,omitempty"`
 }
 
 func buildImageConfig(res Result, target platform.Platform, diffID digest.Digest) imageWithHealth {
 	exposed := map[string]struct{}{}
 	for _, p := range res.Exposed {
-		exposed[p+"/tcp"] = struct{}{}
+		if !strings.Contains(p, "/") {
+			p += "/tcp"
+		}
+		exposed[p] = struct{}{}
+	}
+	var volumes map[string]struct{}
+	for _, v := range res.Volumes {
+		if volumes == nil {
+			volumes = map[string]struct{}{}
+		}
+		volumes[v] = struct{}{}
 	}
 	img := ocispec.Image{
 		Platform: ocispec.Platform{OS: target.OS, Architecture: target.Arch},
@@ -291,6 +303,8 @@ func buildImageConfig(res Result, target platform.Platform, diffID digest.Digest
 			User:         res.User,
 			ExposedPorts: exposed,
 			Labels:       labelsOrNil(res.Labels),
+			Volumes:      volumes,
+			StopSignal:   res.StopSignal,
 		},
 		RootFS: ocispec.RootFS{
 			Type:    "layers",
@@ -299,7 +313,7 @@ func buildImageConfig(res Result, target platform.Platform, diffID digest.Digest
 	}
 	created := buildCreatedTime()
 	img.Created = &created
-	return imageWithHealth{Image: img, Config: configWithHealth{ImageConfig: img.Config, Healthcheck: res.Health}}
+	return imageWithHealth{Image: img, Config: configWithHealth{ImageConfig: img.Config, Healthcheck: res.Health, OnBuild: res.OnBuild, Shell: res.Shell}}
 }
 
 func labelsOrNil(l map[string]string) map[string]string {

@@ -120,6 +120,10 @@ type Result struct {
 	Exposed    []string // ports as declared
 	Labels     map[string]string
 	Health     *parse.Healthcheck
+	Shell      []string
+	Volumes    []string
+	StopSignal string
+	OnBuild    []string
 
 	holder *stageHolder
 	merged string
@@ -278,7 +282,7 @@ func build(ctx context.Context, cacheRoot, workDir string, df *parse.Dockerfile,
 		res := seedResult(rootfs, stageCfg[i])
 		if st.BaseStageRef != "" {
 			j, _ := stageIndexByRef(df, stageRootfs, st.BaseStageRef)
-			res.Health = stageRes[j].Health
+			res.Health, res.Shell = stageRes[j].Health, stageRes[j].Shell
 		}
 		res.Platform = opts.Platform
 		if err := runStage(ctx, df, stageRootfs, i, rootfs, opts, steps, stageCfg[i].Env, globalArgs, &res); err != nil {
@@ -310,6 +314,9 @@ func cfgForStageRef(df *parse.Dockerfile, stageRes []Result, ref string) space.B
 				Entrypoint: r.Entrypoint,
 				Cmd:        r.Cmd,
 				Labels:     r.Labels,
+				Volumes:    r.Volumes,
+				Exposed:    r.Exposed,
+				StopSignal: r.StopSignal,
 			}
 		}
 	}
@@ -335,6 +342,9 @@ func seedResult(rootfs string, base space.BaseConfig) Result {
 		User:       base.User,
 		Entrypoint: base.Entrypoint,
 		Cmd:        base.Cmd,
+		Volumes:    slices.Clone(base.Volumes),
+		Exposed:    slices.Clone(base.Exposed),
+		StopSignal: base.StopSignal,
 	}
 }
 
@@ -485,6 +495,7 @@ func runStage(ctx context.Context, df *parse.Dockerfile, stageRootfs []string, i
 		}
 		if in.Op != parse.OpEntrypoint && in.Op != parse.OpCmd {
 			in.Args = parse.ExpandKnown(in.Args, vars, declared)
+			in.Heredocs = expandHeredocs(in.Heredocs, vars, declared)
 		}
 		switch in.Op {
 		case parse.OpRun:
@@ -492,6 +503,7 @@ func runStage(ctx context.Context, df *parse.Dockerfile, stageRootfs []string, i
 			if err != nil {
 				return fmt.Errorf("stage %d line %d: %w", idx, in.Line, err)
 			}
+			r.Cmd = runCommand(r.Cmd, in.Heredocs, res.Shell)
 			if len(r.Secrets) > 0 || len(r.Caches) > 0 {
 				if err := flushRuns(); err != nil {
 					return fmt.Errorf("stage %d: run: %w", idx, err)
@@ -515,16 +527,22 @@ func runStage(ctx context.Context, df *parse.Dockerfile, stageRootfs []string, i
 			opts.progressf("  RUN %s", abbrev(r.Cmd))
 			pendingRuns = append(pendingRuns, withCd(r.Cmd))
 
-		case parse.OpCopy:
+		case parse.OpCopy, parse.OpAdd:
 			if err := flushRuns(); err != nil {
 				return fmt.Errorf("stage %d: run before copy: %w", idx, err)
 			}
-			opts.progressf("  COPY %s", abbrev(in.Args))
-			if err := opts.timed("COPY", func() error {
+			opts.progressf("  %s %s", in.Op, abbrev(in.Args))
+			if err := opts.timed(string(in.Op), func() error {
 				return doCopy(ctx, df, stageRootfs, idx, rootfs, in, opts, curWorkdir)
 			}); err != nil {
-				return fmt.Errorf("stage %d line %d: copy: %w", idx, in.Line, err)
+				return fmt.Errorf("stage %d line %d: %s: %w", idx, in.Line, strings.ToLower(string(in.Op)), err)
 			}
+		case parse.OpShell:
+			sh, err := parse.ParseShell(in.Args)
+			if err != nil {
+				return fmt.Errorf("stage %d line %d: %w", idx, in.Line, err)
+			}
+			res.Shell = sh
 
 		case parse.OpEnv:
 			if err := flushRuns(); err != nil {
@@ -559,13 +577,13 @@ func runStage(ctx context.Context, df *parse.Dockerfile, stageRootfs []string, i
 		case parse.OpUser:
 			res.User = strings.TrimSpace(in.Args)
 		case parse.OpEntrypoint:
-			res.Entrypoint = parse.ParseExec(in.Args)
+			res.Entrypoint = parse.ParseExecShell(in.Args, res.Shell)
 			// Docker semantics: declaring ENTRYPOINT resets any inherited CMD to
 			// nil (the base's default arguments no longer apply to a new entrypoint).
 			// A CMD later in this stage re-sets it.
 			res.Cmd = nil
 		case parse.OpCmd:
-			res.Cmd = parse.ParseExec(in.Args)
+			res.Cmd = parse.ParseExecShell(in.Args, res.Shell)
 		case parse.OpExpose:
 			res.Exposed = append(res.Exposed, strings.Fields(in.Args)...)
 		case parse.OpLabel:
@@ -578,6 +596,16 @@ func runStage(ctx context.Context, df *parse.Dockerfile, stageRootfs []string, i
 				return fmt.Errorf("stage %d line %d: %w", idx, in.Line, err)
 			}
 			res.Health = h
+		case parse.OpVolume:
+			for _, v := range parse.ParseVolume(in.Args) {
+				if !slices.Contains(res.Volumes, v) {
+					res.Volumes = append(res.Volumes, v)
+				}
+			}
+		case parse.OpStopSignal:
+			res.StopSignal = strings.TrimSpace(in.Args)
+		case parse.OpOnbuild:
+			res.OnBuild = append(res.OnBuild, strings.TrimSpace(in.Args))
 		}
 	}
 	return flushRuns()
@@ -590,6 +618,18 @@ func doCopy(ctx context.Context, df *parse.Dockerfile, stageRootfs []string, idx
 	if err != nil {
 		return err
 	}
+	add := in.Op == parse.OpAdd
+	switch {
+	case add && c.From != "":
+		return fmt.Errorf("ADD --from is not supported, use COPY --from")
+	case !add && c.Checksum != "":
+		return fmt.Errorf("--checksum is only valid on ADD")
+	}
+	scratch, err := os.MkdirTemp(opts.cacheRoot, "sklp-copy-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(scratch)
 	var srcRoot string
 	var ig *parse.Ignorer // applied ONLY to host-context copies, never COPY --from
 	if c.From != "" {
@@ -633,14 +673,43 @@ func doCopy(ctx context.Context, df *parse.Dockerfile, stageRootfs []string, idx
 		// character globs to itself, so the literal path is preserved. A pattern
 		// that matches nothing is an error (Docker fails the build the same way),
 		// surfaced via the stat in copyInto on the un-expanded path.
-		matches, gerr := filepath.Glob(filepath.Join(srcRoot, s))
-		if gerr != nil || len(matches) == 0 {
-			// No match (or a malformed pattern): fall back to the literal path so
-			// the error message names the source the user wrote.
-			matches = []string{filepath.Join(srcRoot, s)}
+		var matches []string
+		root, sig, extract := srcRoot, ig, add
+		switch name, heredoc := parse.HeredocSource(s); {
+		case heredoc:
+			p, err := writeHeredoc(scratch, name, in.Heredocs)
+			if err != nil {
+				return err
+			}
+			matches, root, sig, extract = []string{p}, scratch, nil, false
+		case add && isRemote(s):
+			p, err := download(ctx, s, c.Checksum, scratch)
+			if err != nil {
+				return err
+			}
+			matches, root, sig, extract = []string{p}, scratch, nil, false
+		default:
+			if c.Checksum != "" {
+				return fmt.Errorf("ADD --checksum needs a URL source, got %q", s)
+			}
+			var gerr error
+			matches, gerr = filepath.Glob(filepath.Join(srcRoot, s))
+			if gerr != nil || len(matches) == 0 {
+				// No match (or a malformed pattern): fall back to the literal path so
+				// the error message names the source the user wrote.
+				matches = []string{filepath.Join(srcRoot, s)}
+			}
 		}
 		for _, srcAbs := range matches {
-			if err := copyInto(opts.fs, srcAbs, dstAbs, dstDecl, srcRoot, ig); err != nil {
+			if extract && isTarArchive(srcAbs) && !ignoredFile(root, srcAbs, sig) {
+				names, err := extractArchive(opts.fs, srcAbs, dstAbs)
+				if err != nil {
+					return fmt.Errorf("%s -> %s: %w", s, c.Dst, err)
+				}
+				copied = append(copied, names...)
+				continue
+			}
+			if err := copyInto(opts.fs, srcAbs, dstAbs, dstDecl, root, sig); err != nil {
 				return fmt.Errorf("%s -> %s: %w", s, c.Dst, err)
 			}
 			copied = append(copied, copiedPaths(srcAbs, dstAbs, dstDecl)...)
