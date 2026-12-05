@@ -3,6 +3,7 @@
 package main
 
 import (
+	"github.com/lalternativefabrique/sklp/space/imagebuild"
 	"github.com/lalternativefabrique/sklp/space/ociproc"
 	"github.com/lalternativefabrique/sklp/space/spacenet"
 )
@@ -23,4 +24,5 @@ func maybeRunSpaceNetWorker() {
 	spacenet.MaybeRunSubidRemove()
 	spacenet.MaybeRunAttachHook()
 	ociproc.MaybeRunBlackholeHook()
+	imagebuild.MaybeRunLinkScan()
 }

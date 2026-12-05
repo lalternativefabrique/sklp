@@ -114,6 +114,8 @@ type Result struct {
 	Exposed    []string // ports as declared
 
 	holder *stageHolder
+	merged string
+	layers []string
 }
 
 // EnterPID is the process whose user and mount namespaces hold Rootfs, 0 when
@@ -261,6 +263,7 @@ func build(ctx context.Context, cacheRoot, workDir string, df *parse.Dockerfile,
 		// Only the final stage's config is the build output.
 		if i == len(df.Stages)-1 {
 			res.Rootfs = rootfs
+			res.merged, res.layers = raw, own
 			return res, nil
 		}
 	}

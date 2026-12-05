@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"github.com/lalternativefabrique/sklp/space/imagebuild"
 	"os"
 	"testing"
 
@@ -17,6 +18,7 @@ import (
 // the same sandbox, so it needs the identical hook.
 func TestMain(m *testing.M) {
 	plan.MaybeRunSandboxShim()
+	imagebuild.MaybeRunLinkScan()
 	// Isolate the central CI-log store (CentralLogDir reads XDG_CACHE_HOME) so
 	// RunPipeline tests never write run logs into the developer's real ~/.cache
 	// — that pollution made the cockpit tail a stray test log (slug "001").

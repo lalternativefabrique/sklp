@@ -216,13 +216,17 @@ func buildAndExport(t *testing.T, cache string, df *parse.Dockerfile, ctxDir str
 	defer cancel()
 	work := filepath.Join(cache, "work", fmt.Sprintf("equiv-%v-%d", wantOverlay, time.Now().UnixNano()))
 	t.Cleanup(func() { removeBuildDir(t, work) })
-	res, err := Build(ctx, cache, filepath.Join(work, "stages"), df, Options{ContextDir: ctxDir, CacheDir: filepath.Join(work, "runcache"), Progress: os.Stderr}, steps)
+	var progress strings.Builder
+	res, err := Build(ctx, cache, filepath.Join(work, "stages"), df, Options{ContextDir: ctxDir, CacheDir: filepath.Join(work, "runcache"), Progress: io.MultiWriter(os.Stderr, &progress)}, steps)
 	if err != nil {
 		t.Fatalf("build (overlay=%v): %v", wantOverlay, err)
 	}
 	defer res.Close()
 	if got := res.EnterPID() > 0; got != wantOverlay {
 		t.Fatalf("build used overlay=%v, want %v", got, wantOverlay)
+	}
+	if wantOverlay && strings.Contains(progress.String(), "overlay mount failed") {
+		t.Fatalf("a stage fell back to copying its rootfs:\n%s", progress.String())
 	}
 	img, err := ExportImage(ctx, res, filepath.Join(work, "oci"))
 	if err != nil {

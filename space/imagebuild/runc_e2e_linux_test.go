@@ -39,6 +39,7 @@ func TestMain(m *testing.M) {
 	spacenet.MaybeRunSubidRemove()
 	spacenet.MaybeRunWorker()
 	spacenet.MaybeRunAttachHook()
+	MaybeRunLinkScan()
 	os.Exit(m.Run())
 }
 
@@ -57,6 +58,7 @@ func TestRuncStepRunner_E2E(t *testing.T) {
 
 	cache := t.TempDir()
 	work := t.TempDir()
+	t.Cleanup(func() { removeBuildDir(t, work) })
 
 	df, err := parse.Parse("FROM alpine:3.20\nRUN echo built-by-runc > /marker.txt && id -u > /uid.txt\n")
 	if err != nil {
@@ -110,6 +112,7 @@ func TestRuncStepRunner_E2E_NextjsShape(t *testing.T) {
 
 	cache := t.TempDir()
 	work := t.TempDir()
+	t.Cleanup(func() { removeBuildDir(t, work) })
 	ctx := t.TempDir()
 
 	// A build context mirroring a Next.js repo's root files. lock* tests the glob;
@@ -208,6 +211,7 @@ func TestRuncStepRunner_E2E_Network(t *testing.T) {
 	skipUnlessRuncE2E(t)
 	cache := t.TempDir()
 	work := t.TempDir()
+	t.Cleanup(func() { removeBuildDir(t, work) })
 	df, err := parse.Parse("FROM alpine:3.20\nRUN apk add --no-cache git && git --version > /git.txt\n")
 	if err != nil {
 		t.Fatal(err)
@@ -231,6 +235,7 @@ func TestRuncStepRunner_E2E_NetnsIsolation(t *testing.T) {
 	skipUnlessRuncE2E(t)
 	cache := t.TempDir()
 	work := t.TempDir()
+	t.Cleanup(func() { removeBuildDir(t, work) })
 	slirpBin, err := embed.ExtractSlirp(cache)
 	if err != nil {
 		t.Fatalf("extract slirp: %v", err)
@@ -286,6 +291,7 @@ func TestRuncStepRunner_E2E_PidsLimit(t *testing.T) {
 	build := func(t *testing.T, limits ociproc.Limits) error {
 		cache := t.TempDir()
 		work := t.TempDir()
+		t.Cleanup(func() { removeBuildDir(t, work) })
 		df, err := parse.Parse("FROM alpine:3.20\nRUN " + forkBomb + "\n")
 		if err != nil {
 			t.Fatal(err)

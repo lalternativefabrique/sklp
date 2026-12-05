@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -115,18 +116,63 @@ func (h *stageHolder) mountOverlay(ctx context.Context, lowers []string, upper, 
 			return err
 		}
 	}
-	opts := fmt.Sprintf("lowerdir=%s,upperdir=%s,workdir=%s", strings.Join(lowers, ":"), upper, work)
+	opts, err := shortOverlayOpts(lowers, upper, work, merged)
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(merged)
+	mount := func(o string) error {
+		return h.run(ctx, "sh", "-c", `cd "$1" && shift && exec "$@"`, "sh", dir,
+			"mount", "-t", "overlay", "overlay", "-o", o, filepath.Base(merged))
+	}
 	// Inside a user namespace overlay cannot write its trusted.* xattrs and
 	// degrades until dpkg fails with EXDEV/ESTALE; userxattr (5.11+) keeps
 	// opaque directories and whiteouts working, as rootless containerd does.
-	err := h.run(ctx, "mount", "-t", "overlay", "overlay", "-o", opts+",userxattr", merged)
+	err = mount(opts + ",userxattr")
 	if err == nil {
 		return nil
 	}
-	if plainErr := h.run(ctx, "mount", "-t", "overlay", "overlay", "-o", opts, merged); plainErr != nil {
+	if plainErr := mount(opts); plainErr != nil {
 		return err
 	}
 	return nil
+}
+
+// shortOverlayOpts names every layer relative to merged's directory, through a
+// short symlink beside it when the layer lives elsewhere. libmount's fd-based
+// mount hands each option to fsconfig(2), which refuses values over 255 bytes,
+// so absolute paths broke every stage with three layers or more.
+func shortOverlayOpts(lowers []string, upper, work, merged string) (string, error) {
+	dir := filepath.Dir(merged)
+	name := filepath.Base(merged)
+	short := func(p, link string) (string, error) {
+		if filepath.Dir(p) == dir {
+			return filepath.Base(p), nil
+		}
+		at := filepath.Join(dir, link)
+		_ = os.Remove(at)
+		if err := os.Symlink(p, at); err != nil {
+			return "", err
+		}
+		return link, nil
+	}
+	rel := make([]string, len(lowers))
+	for i, l := range lowers {
+		r, err := short(l, fmt.Sprintf("%s.l%d", name, i))
+		if err != nil {
+			return "", err
+		}
+		rel[i] = r
+	}
+	u, err := short(upper, name+".u")
+	if err != nil {
+		return "", err
+	}
+	w, err := short(work, name+".w")
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("lowerdir=%s,upperdir=%s,workdir=%s", strings.Join(rel, ":"), u, w), nil
 }
 
 // close kills the holder and waits for it; its mount namespace, and every

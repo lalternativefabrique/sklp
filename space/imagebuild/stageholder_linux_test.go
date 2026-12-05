@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -211,5 +212,34 @@ func TestOpenStageHolder_SkipsARunnerThatCannotFollow(t *testing.T) {
 	}
 	if _, ok := got.(runnerbuild.UnshareStepRunner); !ok {
 		t.Errorf("runner replaced: %T", got)
+	}
+}
+
+func TestShortOverlayOpts_StaysUnderTheFsconfigLimit(t *testing.T) {
+	dir := t.TempDir()
+	stages := filepath.Join(dir, "work", "build-0123456789abcdef0123456789abcdef", "stages")
+	if err := os.MkdirAll(stages, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	base := filepath.Join(dir, "rootfs", strings.Repeat("c", 64))
+	lowers := []string{base}
+	for i := 0; i < 12; i++ {
+		lowers = append([]string{filepath.Join(stages, fmt.Sprintf("stage-%d.upper", i))}, lowers...)
+	}
+	merged := filepath.Join(stages, "stage-12")
+	opts, err := shortOverlayOpts(lowers, merged+".upper", merged+".work", merged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kv := range strings.Split(opts, ",") {
+		if len(kv) > 255 {
+			t.Errorf("fsconfig refuses values over 255 bytes, got %d: %s", len(kv), kv)
+		}
+	}
+	if !strings.Contains(opts, "upperdir=stage-12.upper,") || !strings.HasPrefix(opts, "lowerdir=stage-11.upper:") {
+		t.Errorf("sibling layers must be named by their base name: %s", opts)
+	}
+	if got, err := os.Readlink(filepath.Join(stages, "stage-12.l12")); err != nil || got != base {
+		t.Errorf("a layer outside the stages dir is reached through a symlink, got %q %v", got, err)
 	}
 }
