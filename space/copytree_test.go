@@ -3,6 +3,7 @@ package space
 import (
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 )
 
@@ -41,5 +42,49 @@ func TestCopyTreeCopiesUntraversableDir(t *testing.T) {
 	}
 	if string(got) != "data" {
 		t.Fatalf("content: got %q", got)
+	}
+}
+
+func TestCopyTreeKeepsFifos(t *testing.T) {
+	orig := subidChownTree
+	t.Cleanup(func() { subidChownTree = orig })
+	subidChownTree = func(string) error { return nil }
+	src := t.TempDir()
+	if err := syscall.Mkfifo(filepath.Join(src, "fifo"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(t.TempDir(), "out")
+	if err := copyTree(src, dst); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Lstat(filepath.Join(dst, "fifo"))
+	if err != nil || fi.Mode()&os.ModeNamedPipe == 0 {
+		t.Fatalf("fifo not copied: %v %v", fi, err)
+	}
+}
+
+func TestCopyTreeKeepsHardlinksAndSetuid(t *testing.T) {
+	orig := subidChownTree
+	t.Cleanup(func() { subidChownTree = orig })
+	subidChownTree = func(string) error { return nil }
+	src := t.TempDir()
+	os.WriteFile(filepath.Join(src, "a"), []byte("x"), 0o755)
+	if err := os.Link(filepath.Join(src, "a"), filepath.Join(src, "b")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(src, "a"), 0o755|os.ModeSetuid); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(t.TempDir(), "out")
+	if err := copyTree(src, dst); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := os.Stat(filepath.Join(dst, "a"))
+	b, _ := os.Stat(filepath.Join(dst, "b"))
+	if !os.SameFile(a, b) {
+		t.Error("hardlinked files were copied apart")
+	}
+	if a.Mode()&os.ModeSetuid == 0 {
+		t.Errorf("setuid bit lost: %v", a.Mode())
 	}
 }

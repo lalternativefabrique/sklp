@@ -170,7 +170,7 @@ func TestBuild_LostHolderRebuildsWithCopies(t *testing.T) {
 	t.Cleanup(func() { removeBuildDir(t, work) })
 	res, err := Build(context.Background(), cache, filepath.Join(work, "stages"), df, Options{ContextDir: t.TempDir(), Progress: &progress}, runner)
 	if err != nil {
-		t.Fatalf("a lost holder must not fail the build: %v", err)
+		t.Fatalf("a lost holder must not fail the build: %v\nprogress:\n%s", err, progress.String())
 	}
 	defer res.Close()
 	if !killed {

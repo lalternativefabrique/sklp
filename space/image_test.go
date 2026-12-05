@@ -121,11 +121,15 @@ func TestRootlessLayerFilter_UnreadableFileGetsOwnerAccess(t *testing.T) {
 	}
 }
 
-// TestRootlessLayerFilter_DropsSpecialFiles drops char/block/fifo entries: a
+// TestRootlessLayerFilter_DropsSpecialFiles drops char/block entries: a
 // rootless userns cannot mknod them, so keeping them would abort the layer with
-// EPERM. The runtime rebuilds /dev at create time, so dropping them is safe.
+// EPERM. The runtime rebuilds /dev at create time, so dropping them is safe. A
+// FIFO needs no privilege and stays.
 func TestRootlessLayerFilter_DropsSpecialFiles(t *testing.T) {
-	for _, tf := range []byte{tar.TypeChar, tar.TypeBlock, tar.TypeFifo} {
+	if keep, err := rootlessLayerFilter(&tar.Header{Typeflag: tar.TypeFifo, Name: "data/fifo"}); err != nil || !keep {
+		t.Errorf("rootlessLayerFilter(fifo) = %v, %v, want it kept", keep, err)
+	}
+	for _, tf := range []byte{tar.TypeChar, tar.TypeBlock} {
 		keep, err := rootlessLayerFilter(&tar.Header{Typeflag: tf, Name: "dev/x"})
 		if err != nil {
 			t.Errorf("rootlessLayerFilter(type %d) err = %v, want nil", tf, err)

@@ -128,6 +128,9 @@ func (r RuncStepRunner) Exec(ctx context.Context, rootfsDir string, runs []strin
 	// the targets inside the rootfs are created by runc when it sets up the
 	// mount. mkdir is best-effort — a missing source is the only hard failure.
 	for _, m := range r.CacheMounts {
+		if isFileMount(m) {
+			continue
+		}
 		if err := os.MkdirAll(m.Source, 0o755); err != nil {
 			return fmt.Errorf("runc step runner: cache source %s: %w", m.Source, err)
 		}
@@ -141,18 +144,7 @@ func (r RuncStepRunner) Exec(ctx context.Context, rootfsDir string, runs []strin
 	if err != nil {
 		return err
 	}
-	// TEMP DEBUG (remove before merging): preserve the bundle (config.json +
-	// step.log) on a runc create failure so the exact spec that triggered
-	// "nsexec: mapping tool not present" can be inspected instead of vanishing
-	// with the deferred cleanup below.
-	keepBundleOnFailure := false
-	defer func() {
-		if keepBundleOnFailure {
-			fmt.Fprintf(stderr, "[sklp DEBUG] preserved failed bundle at %s\n", bundle)
-			return
-		}
-		os.RemoveAll(bundle)
-	}()
+	defer os.RemoveAll(bundle)
 
 	if r.EnterPID > 0 {
 		runcBin, err = writeEnterShim(bundle, r.EnterPID, runcBin)
@@ -272,8 +264,11 @@ func (r RuncStepRunner) Exec(ctx context.Context, rootfsDir string, runs []strin
 	// log to the caller's stdout/stderr after the step so RUN output is visible.
 	pid, err := ociproc.CreateContainer(ctx, runcBin, runcRoot, bundle, id, logPath, systemdCgroup)
 	if err != nil {
-		keepBundleOnFailure = true
-		return fmt.Errorf("runc build step: create: %w", err)
+		err = fmt.Errorf("runc build step: create: %w", err)
+		if log, rerr := os.ReadFile(logPath); rerr == nil {
+			return withStepTail(err, string(log))
+		}
+		return err
 	}
 
 	stopSlirp, serr := ociproc.StartSlirp(ctx, r.SlirpBin, pid)
@@ -453,11 +448,15 @@ func (r RuncStepRunner) buildStepSpecWithMappings(absRoot, script string, isolat
 		})
 	}
 	for _, m := range r.CacheMounts {
+		mode := "rw"
+		if m.ReadOnly {
+			mode = "ro"
+		}
 		mounts = append(mounts, map[string]any{
 			"destination": m.Target,
 			"type":        "bind",
 			"source":      r.inHolder(m.Source),
-			"options":     []string{"rbind", "rw"},
+			"options":     []string{"rbind", mode},
 		})
 	}
 

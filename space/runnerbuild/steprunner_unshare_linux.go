@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 )
 
@@ -67,8 +68,15 @@ func (u UnshareStepRunner) resolveNesting() UnshareStepRunner {
 // CacheMount binds a persistent host directory at Target inside the rootfs while
 // the RUNs execute. Source is created if missing; it persists across builds.
 type CacheMount struct {
-	Source string // host dir (persistent, created if missing)
+	Source string // host dir (persistent, created if missing) or an existing file
 	Target string // path inside the rootfs (absolute, e.g. /root/go/pkg/mod)
+	// ReadOnly mounts Source read-only, as a RUN --mount=type=bind does.
+	ReadOnly bool
+}
+
+func isFileMount(m CacheMount) bool {
+	fi, err := os.Stat(m.Source)
+	return err == nil && !fi.IsDir()
 }
 
 // cacheEnvForMounts returns the env exports that point each toolchain at the
@@ -274,9 +282,17 @@ func (u UnshareStepRunner) buildScript(rootfsDir string, runs []string) string {
 	// mountpoint regardless of the base image's tree.
 	for _, m := range u.CacheMounts {
 		tgt := shellSingleQuote(rootfsDir + m.Target)
-		fmt.Fprintf(&b, "mkdir -p %s 2>/dev/null || true\n", shellSingleQuote(m.Source))
-		fmt.Fprintf(&b, "mkdir -p %s 2>/dev/null || true\n", tgt)
+		if isFileMount(m) {
+			fmt.Fprintf(&b, "mkdir -p %s 2>/dev/null || true\n", shellSingleQuote(filepath.Dir(rootfsDir+m.Target)))
+			fmt.Fprintf(&b, "[ -e %s ] || touch %s\n", tgt, tgt)
+		} else {
+			fmt.Fprintf(&b, "mkdir -p %s 2>/dev/null || true\n", shellSingleQuote(m.Source))
+			fmt.Fprintf(&b, "mkdir -p %s 2>/dev/null || true\n", tgt)
+		}
 		fmt.Fprintf(&b, "mount --bind %s %s\n", shellSingleQuote(m.Source), tgt)
+		if m.ReadOnly {
+			fmt.Fprintf(&b, "mount -o remount,bind,ro %s\n", tgt)
+		}
 	}
 	// Each step runs as `chroot <rootfs> /bin/sh -c '<exports>; <step>'`. Exporting
 	// the env INSIDE the inner shell avoids a hard dependency on /usr/bin/env

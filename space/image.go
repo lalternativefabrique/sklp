@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/containerd/containerd/v2/core/remotes"
 	"github.com/containerd/containerd/v2/core/remotes/docker"
@@ -429,10 +430,10 @@ const schilyXattrPrefix = "SCHILY.xattr."
 // user ns, each of which would otherwise abort the whole "apply layer" with
 // "operation not permitted":
 //
-//  1. Device nodes / FIFOs — mknod(S_IFCHR|S_IFBLK) needs CAP_MKNOD in the
-//     initial userns (e.g. mysql:8.0 bakes /dev/null, /dev/console, ...). The
-//     runtime rebuilds a minimal /dev at create time, so these are noise: drop
-//     them.
+//  1. Device nodes — mknod(S_IFCHR|S_IFBLK) needs CAP_MKNOD in the initial
+//     userns (e.g. mysql:8.0 bakes /dev/null, /dev/console, ...). The runtime
+//     rebuilds a minimal /dev at create time, so these are noise: drop them.
+//     A FIFO needs no privilege and is kept.
 //
 //  2. security.* / trusted.* file capabilities — setxattr of a security.*
 //     namespace xattr needs CAP_SYS_ADMIN in the initial userns (a binary like
@@ -455,7 +456,7 @@ const schilyXattrPrefix = "SCHILY.xattr."
 //     those alone: a 0444 file rewrites without help and is left as it is.
 func rootlessLayerFilter(h *tar.Header) (bool, error) {
 	switch h.Typeflag {
-	case tar.TypeChar, tar.TypeBlock, tar.TypeFifo:
+	case tar.TypeChar, tar.TypeBlock:
 		return false, nil // can't mknod in a rootless userns; /dev is rebuilt at runtime
 	case tar.TypeDir:
 		h.Mode |= 0o200 // u+w
@@ -723,6 +724,7 @@ func copyTree(src, dst string) error {
 	if err := makeTraversable(src); err != nil {
 		return err
 	}
+	linked := map[uint64]string{}
 	return filepath.Walk(src, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
@@ -741,8 +743,16 @@ func copyTree(src, dst string) error {
 				return err
 			}
 			return os.Symlink(link, target)
+		case info.Mode()&os.ModeNamedPipe != 0:
+			return syscall.Mkfifo(target, uint32(info.Mode().Perm()))
 		case !info.Mode().IsRegular():
 			return nil
+		}
+		if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Nlink > 1 {
+			if first, seen := linked[st.Ino]; seen {
+				return os.Link(first, target)
+			}
+			linked[st.Ino] = target
 		}
 		in, err := os.Open(path)
 		if err != nil {
@@ -757,7 +767,13 @@ func copyTree(src, dst string) error {
 			out.Close()
 			return err
 		}
-		return out.Close()
+		if err := out.Close(); err != nil {
+			return err
+		}
+		if special := info.Mode() & (os.ModeSetuid | os.ModeSetgid | os.ModeSticky); special != 0 {
+			return os.Chmod(target, info.Mode().Perm()|0o200|special)
+		}
+		return nil
 	})
 }
 
