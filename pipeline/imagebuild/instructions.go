@@ -65,6 +65,17 @@ type RunSpec struct {
 	Cmd     string
 	Secrets []SecretMount
 	Caches  []CacheMount
+	Binds   []BindMount
+}
+
+// BindMount is a RUN --mount=type=bind request: Source, read from the build
+// context or from the stage or image named by From, appears at Target for the
+// RUN only. Writes are kept from the source and dropped after the RUN.
+type BindMount struct {
+	Source    string
+	Target    string
+	From      string
+	ReadWrite bool
 }
 
 // CacheMount is a RUN --mount=type=cache request: a dir kept across builds and
@@ -97,23 +108,27 @@ func ParseRun(args string) (RunSpec, error) {
 		} else {
 			rest = ""
 		}
-		secret, cache, err := parseMount(strings.TrimPrefix(tok, "--mount="))
+		m, err := parseMount(strings.TrimPrefix(tok, "--mount="))
 		if err != nil {
 			return RunSpec{}, err
 		}
-		if cache != nil {
-			r.Caches = append(r.Caches, *cache)
-		} else {
-			r.Secrets = append(r.Secrets, secret)
+		switch m := m.(type) {
+		case CacheMount:
+			r.Caches = append(r.Caches, m)
+		case BindMount:
+			r.Binds = append(r.Binds, m)
+		case SecretMount:
+			r.Secrets = append(r.Secrets, m)
 		}
 	}
 	r.Cmd = rest
 	return r, nil
 }
 
-func parseMount(spec string) (SecretMount, *CacheMount, error) {
+func parseMount(spec string) (any, error) {
 	var m SecretMount
-	var typ string
+	var typ, source, from string
+	rw := false
 	for _, kv := range strings.Split(spec, ",") {
 		k, v, _ := strings.Cut(kv, "=")
 		switch k {
@@ -123,30 +138,46 @@ func parseMount(spec string) (SecretMount, *CacheMount, error) {
 			m.ID = v
 		case "target", "dst", "destination":
 			m.Target = v
+		case "source", "src":
+			source = v
+		case "from":
+			from = v
+		case "rw", "readwrite":
+			rw = v == "" || v == "true"
+		case "ro", "readonly":
+			rw = v == "false"
 		case "required", "mode", "uid", "gid", "sharing", "env":
 		}
 	}
 	switch typ {
 	case "cache":
 		if m.Target == "" {
-			return SecretMount{}, nil, fmt.Errorf("RUN --mount=type=cache needs a target")
+			return nil, fmt.Errorf("RUN --mount=type=cache needs a target")
 		}
 		id := m.ID
 		if id == "" {
 			id = m.Target
 		}
-		return SecretMount{}, &CacheMount{ID: id, Target: m.Target}, nil
+		return CacheMount{ID: id, Target: m.Target}, nil
+	case "", "bind":
+		if m.Target == "" {
+			return nil, fmt.Errorf("RUN --mount=type=bind needs a target")
+		}
+		if source == "" {
+			source = "."
+		}
+		return BindMount{Source: source, Target: m.Target, From: from, ReadWrite: rw}, nil
 	case "secret":
 	default:
-		return SecretMount{}, nil, fmt.Errorf("RUN --mount type %q not supported (only secret and cache)", typ)
+		return nil, fmt.Errorf("RUN --mount type %q not supported (only bind, cache and secret)", typ)
 	}
 	if m.ID == "" {
-		return SecretMount{}, nil, fmt.Errorf("RUN --mount=type=secret needs an id")
+		return nil, fmt.Errorf("RUN --mount=type=secret needs an id")
 	}
 	if m.Target == "" {
 		m.Target = "/run/secrets/" + m.ID
 	}
-	return m, nil, nil
+	return m, nil
 }
 
 // DefaultShell is the shell a shell-form instruction runs under until a SHELL

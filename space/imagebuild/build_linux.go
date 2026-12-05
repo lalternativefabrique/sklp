@@ -504,7 +504,7 @@ func runStage(ctx context.Context, df *parse.Dockerfile, stageRootfs []string, i
 				return fmt.Errorf("stage %d line %d: %w", idx, in.Line, err)
 			}
 			r.Cmd = runCommand(r.Cmd, in.Heredocs, res.Shell)
-			if len(r.Secrets) > 0 || len(r.Caches) > 0 {
+			if len(r.Secrets) > 0 || len(r.Caches) > 0 || len(r.Binds) > 0 {
 				if err := flushRuns(); err != nil {
 					return fmt.Errorf("stage %d: run: %w", idx, err)
 				}
@@ -512,14 +512,21 @@ func runStage(ctx context.Context, df *parse.Dockerfile, stageRootfs []string, i
 				if err != nil {
 					return fmt.Errorf("stage %d line %d: %w", idx, in.Line, err)
 				}
+				binds, err := opts.bindMounts(ctx, df, stageRootfs, rootfs, curWorkdir, r.Binds)
+				if err != nil {
+					return fmt.Errorf("stage %d line %d: %w", idx, in.Line, err)
+				}
+				mounts = append(mounts, binds.mounts...)
 				opts.progressf("  RUN (mounts) %s", abbrev(r.Cmd))
 				r.Cmd = withCd(r.Cmd)
-				if err := opts.timed("RUN (mounts)", func() error {
+				err = opts.timed("RUN (mounts)", func() error {
 					if len(r.Secrets) == 0 {
 						return stageRunner(mounts...).Exec(ctx, rootfs, []string{r.Cmd})
 					}
 					return runWithSecrets(ctx, rootfs, r, opts, stageRunner(mounts...))
-				}); err != nil {
+				})
+				binds.release()
+				if err != nil {
 					return fmt.Errorf("stage %d line %d: run: %w", idx, in.Line, err)
 				}
 				continue

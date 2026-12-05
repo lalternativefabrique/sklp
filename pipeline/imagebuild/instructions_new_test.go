@@ -46,10 +46,24 @@ func TestParseRun_CacheMounts(t *testing.T) {
 	if !reflect.DeepEqual(r.Caches, want) || len(r.Secrets) != 1 || r.Cmd != "cargo build" {
 		t.Fatalf("parsed %+v", r)
 	}
-	if _, err := ParseRun("--mount=type=bind,target=/x true"); err == nil {
-		t.Error("a bind mount is not supported and must fail")
+	if _, err := ParseRun("--mount=type=tmpfs,target=/x true"); err == nil {
+		t.Error("a tmpfs mount is not supported and must fail")
 	}
 	if _, err := ParseRun("--mount=type=cache,id=x true"); err == nil {
 		t.Error("a cache mount without target must fail")
+	}
+}
+
+func TestParseRun_BindMounts(t *testing.T) {
+	r, err := ParseRun("--mount=type=bind,source=script.sh,target=/mnt/s.sh --mount=target=/src,from=build,rw sh /mnt/s.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []BindMount{{Source: "script.sh", Target: "/mnt/s.sh"}, {Source: ".", Target: "/src", From: "build", ReadWrite: true}}
+	if !reflect.DeepEqual(r.Binds, want) || r.Cmd != "sh /mnt/s.sh" {
+		t.Fatalf("parsed %+v", r)
+	}
+	if _, err := ParseRun("--mount=type=bind,source=x true"); err == nil {
+		t.Error("a bind mount without target must fail")
 	}
 }

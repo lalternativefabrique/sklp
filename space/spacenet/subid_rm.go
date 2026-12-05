@@ -232,9 +232,22 @@ func walkChown(dir string, uid, gid int) error {
 			}
 			continue
 		}
-		if err := os.Lchown(p, uid, gid); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := chownKeepingSetid(p, uid, gid); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// chownKeepingSetid chowns p and puts back the setuid and setgid bits, which
+// the kernel clears on every chown of a regular file.
+func chownKeepingSetid(p string, uid, gid int) error {
+	info, statErr := os.Lstat(p)
+	if err := os.Lchown(p, uid, gid); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if statErr == nil && info.Mode().IsRegular() && info.Mode()&(os.ModeSetuid|os.ModeSetgid) != 0 {
+		return os.Chmod(p, info.Mode()&(os.ModePerm|os.ModeSetuid|os.ModeSetgid|os.ModeSticky))
 	}
 	return nil
 }
