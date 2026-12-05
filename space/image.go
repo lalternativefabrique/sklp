@@ -755,7 +755,10 @@ func copyTree(src, dst string) error {
 		target := filepath.Join(dst, rel)
 		switch {
 		case info.IsDir():
-			return os.MkdirAll(target, info.Mode().Perm()|0o700)
+			if err := os.MkdirAll(target, 0o700); err != nil {
+				return err
+			}
+			return os.Chmod(target, info.Mode()&(os.ModePerm|os.ModeSetuid|os.ModeSetgid|os.ModeSticky)|0o700)
 		case info.Mode()&os.ModeSymlink != 0:
 			link, err := os.Readlink(path)
 			if err != nil {
@@ -763,7 +766,10 @@ func copyTree(src, dst string) error {
 			}
 			return os.Symlink(link, target)
 		case info.Mode()&os.ModeNamedPipe != 0:
-			return syscall.Mkfifo(target, uint32(info.Mode().Perm()))
+			if err := syscall.Mkfifo(target, 0o600); err != nil {
+				return err
+			}
+			return os.Chmod(target, info.Mode().Perm())
 		case !info.Mode().IsRegular():
 			return nil
 		}
@@ -789,10 +795,7 @@ func copyTree(src, dst string) error {
 		if err := out.Close(); err != nil {
 			return err
 		}
-		if special := info.Mode() & (os.ModeSetuid | os.ModeSetgid | os.ModeSticky); special != 0 {
-			return os.Chmod(target, info.Mode().Perm()|0o200|special)
-		}
-		return nil
+		return os.Chmod(target, info.Mode()&(os.ModePerm|os.ModeSetuid|os.ModeSetgid|os.ModeSticky)|0o200)
 	})
 }
 

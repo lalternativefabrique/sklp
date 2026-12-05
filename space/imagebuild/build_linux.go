@@ -578,7 +578,7 @@ func runStage(ctx context.Context, df *parse.Dockerfile, stageRootfs []string, i
 			res.Workdir = w
 			// Create it so a subsequent COPY/RUN into it works even before any
 			// command mkdir's it (Docker auto-creates WORKDIR).
-			if err := os.MkdirAll(filepath.Join(rootfs, w), 0o755); err != nil {
+			if err := opts.fs.mkdirAll(filepath.Join(rootfs, w)); err != nil {
 				return fmt.Errorf("stage %d: workdir %s: %w", idx, w, err)
 			}
 		case parse.OpUser:
@@ -716,7 +716,7 @@ func doCopy(ctx context.Context, df *parse.Dockerfile, stageRootfs []string, idx
 				copied = append(copied, names...)
 				continue
 			}
-			if err := copyInto(opts.fs, srcAbs, dstAbs, dstDecl, root, sig); err != nil {
+			if err := copyInto(opts.fs, srcAbs, dstAbs, dstDecl, root, sig, scratch); err != nil {
 				return fmt.Errorf("%s -> %s: %w", s, c.Dst, err)
 			}
 			copied = append(copied, copiedPaths(srcAbs, dstAbs, dstDecl)...)
@@ -922,7 +922,7 @@ func usernsArgv(nested bool, uid int, argv []string) []string {
 // nil (a host-context copy), paths matching .dockerignore are skipped; ctxRoot
 // is the context root so ignore patterns are matched against context-relative
 // paths.
-func copyInto(fs stageFS, srcAbs, dstAbs, dstDecl, ctxRoot string, ig *parse.Ignorer) error {
+func copyInto(fs stageFS, srcAbs, dstAbs, dstDecl, ctxRoot string, ig *parse.Ignorer, scratch string) error {
 	fi, err := os.Stat(srcAbs)
 	if err != nil {
 		return err
@@ -939,32 +939,38 @@ func copyInto(fs stageFS, srcAbs, dstAbs, dstDecl, ctxRoot string, ig *parse.Ign
 	//   - a FILE source with dst ending in "/": the file lands at dst/<basename>.
 	//   - a FILE source with an exact dst: copied to that exact path.
 	if fi.IsDir() {
-		if err := os.MkdirAll(dstAbs, 0o755); err != nil {
+		if err := fs.mkdirAll(dstAbs); err != nil {
 			return err
 		}
 		if ig != nil {
-			return copyTreeFiltered(srcAbs, dstAbs, ctxRoot, ig)
+			return copyTreeFiltered(fs, srcAbs, dstAbs, ctxRoot, ig, scratch)
 		}
 		return fs.cpA(srcAbs+"/.", dstAbs)
 	}
 	// File source.
 	target := dstAbs
 	if strings.HasSuffix(dstDecl, "/") {
-		if err := os.MkdirAll(dstAbs, 0o755); err != nil {
+		if err := fs.mkdirAll(dstAbs); err != nil {
 			return err
 		}
 		target = filepath.Join(dstAbs, filepath.Base(srcAbs))
-	} else if err := os.MkdirAll(filepath.Dir(dstAbs), 0o755); err != nil {
+	} else if err := fs.mkdirAll(filepath.Dir(dstAbs)); err != nil {
 		return err
 	}
 	return fs.cpA(srcAbs, target)
 }
 
-// copyTreeFiltered walks src (a context dir) and copies it to dst, skipping any
-// path the .dockerignore matches (relative to ctxRoot). An ignored directory is
-// pruned (its subtree not walked).
-func copyTreeFiltered(src, dst, ctxRoot string, ig *parse.Ignorer) error {
-	return filepath.WalkDir(src, func(p string, d os.DirEntry, err error) error {
+// copyTreeFiltered copies src (a context dir) to dst, skipping any path the
+// .dockerignore matches (relative to ctxRoot); an ignored directory is pruned.
+// The kept tree is staged in scratch first, so the copy into the stage goes
+// through fs like any other and reaches directories an image user owns.
+func copyTreeFiltered(fs stageFS, src, dst, ctxRoot string, ig *parse.Ignorer, scratch string) error {
+	stage, err := os.MkdirTemp(scratch, "ctx-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(stage)
+	err = filepath.WalkDir(src, func(p string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -976,21 +982,24 @@ func copyTreeFiltered(src, dst, ctxRoot string, ig *parse.Ignorer) error {
 			return nil
 		}
 		inner, _ := filepath.Rel(src, p)
-		target := filepath.Join(dst, inner)
+		target := filepath.Join(stage, inner)
 		if d.IsDir() {
 			info, e := d.Info()
 			if e != nil {
 				return e
 			}
-			return os.MkdirAll(target, info.Mode().Perm())
+			return os.MkdirAll(target, info.Mode().Perm()|0o700)
 		}
-		// cp -a one file preserves mode/owner/symlink; simplest correct copy.
 		out, e := exec.Command("cp", "-a", p, target).CombinedOutput()
 		if e != nil {
 			return fmt.Errorf("%w: %s", e, string(out))
 		}
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	return fs.cpA(stage+"/.", dst)
 }
 
 // contextRel turns an absolute path under ctxRoot into a slash, context-relative
