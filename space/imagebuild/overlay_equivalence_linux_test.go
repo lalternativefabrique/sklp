@@ -174,7 +174,7 @@ func TestBuild_LostHolderRebuildsWithCopies(t *testing.T) {
 	}
 	defer res.Close()
 	if !killed {
-		t.Fatal("the test never killed the holder")
+		t.Fatalf("the test never killed the holder, progress:\n%s", progress.String())
 	}
 	if res.EnterPID() != 0 {
 		t.Error("the rebuild must not report a holder")

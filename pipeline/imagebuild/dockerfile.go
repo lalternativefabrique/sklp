@@ -4,8 +4,10 @@
 //
 // It is NOT a general Docker/BuildKit reimplementation. It supports exactly the
 // instruction set real project Dockerfiles use (measured across acme/skalpai/
-// bakery): FROM..AS, RUN, RUN --mount=type=secret, COPY, COPY --from=<stage>,
-// ENV, WORKDIR, USER, EXPOSE, ENTRYPOINT, CMD, ARG. Anything else fails loudly.
+// bakery) plus what public Dockerfiles need most: FROM..AS, FROM scratch, RUN,
+// RUN --mount=type=secret|cache, COPY, COPY --from=<stage|image>, ENV, WORKDIR,
+// USER, EXPOSE, ENTRYPOINT, CMD, ARG, LABEL, HEALTHCHECK. Anything else fails
+// loudly.
 //
 // The novel part is that multi-stage + COPY --from is cheap here: every stage
 // is just a rootfs DIRECTORY on disk that we own (built via runtime.PrepareImage
@@ -33,6 +35,8 @@ const (
 	OpExpose     Op = "EXPOSE"
 	OpEntrypoint Op = "ENTRYPOINT"
 	OpCmd        Op = "CMD"
+	OpLabel      Op = "LABEL"
+	OpHealth     Op = "HEALTHCHECK"
 )
 
 // Instruction is one logical Dockerfile instruction (line continuations already
@@ -94,12 +98,13 @@ func (d *Dockerfile) stageByName(ref string) (*Stage, bool) {
 var supportedOps = map[Op]bool{
 	OpFrom: true, OpRun: true, OpCopy: true, OpEnv: true, OpArg: true,
 	OpWorkdir: true, OpUser: true, OpExpose: true, OpEntrypoint: true, OpCmd: true,
+	OpLabel: true, OpHealth: true,
 }
 
 // Parse reads a Dockerfile into ordered Stages. It joins backslash line
 // continuations, skips comments/blank lines, and groups instructions under
-// their FROM. It rejects unsupported instructions (ADD, HEALTHCHECK, ONBUILD,
-// SHELL, VOLUME, LABEL, STOPSIGNAL) and a file that does not start with FROM.
+// their FROM. It rejects unsupported instructions (ADD, ONBUILD, SHELL,
+// VOLUME, STOPSIGNAL) and a file that does not start with FROM.
 func Parse(dockerfile string) (*Dockerfile, error) {
 	lines, starts := joinContinuations(dockerfile)
 
@@ -116,7 +121,7 @@ func Parse(dockerfile string) (*Dockerfile, error) {
 		srcLine := starts[i]
 
 		if !supportedOps[op] {
-			return nil, fmt.Errorf("line %d: unsupported instruction %q — imagebuild handles FROM/RUN/COPY/ENV/ARG/WORKDIR/USER/EXPOSE/ENTRYPOINT/CMD only", srcLine, opTok)
+			return nil, fmt.Errorf("line %d: unsupported instruction %q — imagebuild handles FROM/RUN/COPY/ENV/ARG/WORKDIR/USER/EXPOSE/ENTRYPOINT/CMD/LABEL/HEALTHCHECK only", srcLine, opTok)
 		}
 
 		if op == OpFrom {

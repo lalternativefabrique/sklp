@@ -1,9 +1,11 @@
 package imagebuild
 
 import (
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // CopySpec is a parsed COPY instruction. From is the source stage name/index
@@ -58,6 +60,14 @@ func ParseCopy(args string) (CopySpec, error) {
 type RunSpec struct {
 	Cmd     string
 	Secrets []SecretMount
+	Caches  []CacheMount
+}
+
+// CacheMount is a RUN --mount=type=cache request: a dir kept across builds and
+// never part of the image. ID names the cache, the target when unset.
+type CacheMount struct {
+	ID     string
+	Target string
 }
 
 // SecretMount is a RUN --mount=type=secret request. ID is the secret name the
@@ -83,17 +93,21 @@ func ParseRun(args string) (RunSpec, error) {
 		} else {
 			rest = ""
 		}
-		m, err := parseMount(strings.TrimPrefix(tok, "--mount="))
+		secret, cache, err := parseMount(strings.TrimPrefix(tok, "--mount="))
 		if err != nil {
 			return RunSpec{}, err
 		}
-		r.Secrets = append(r.Secrets, m)
+		if cache != nil {
+			r.Caches = append(r.Caches, *cache)
+		} else {
+			r.Secrets = append(r.Secrets, secret)
+		}
 	}
 	r.Cmd = rest
 	return r, nil
 }
 
-func parseMount(spec string) (SecretMount, error) {
+func parseMount(spec string) (SecretMount, *CacheMount, error) {
 	var m SecretMount
 	var typ string
 	for _, kv := range strings.Split(spec, ",") {
@@ -103,22 +117,32 @@ func parseMount(spec string) (SecretMount, error) {
 			typ = v
 		case "id":
 			m.ID = v
-		case "target", "dst":
+		case "target", "dst", "destination":
 			m.Target = v
-		case "required", "mode", "uid", "gid":
-			// tolerated, no effect on bytes
+		case "required", "mode", "uid", "gid", "sharing", "env":
 		}
 	}
-	if typ != "secret" {
-		return SecretMount{}, fmt.Errorf("RUN --mount type %q not supported (only type=secret)", typ)
+	switch typ {
+	case "cache":
+		if m.Target == "" {
+			return SecretMount{}, nil, fmt.Errorf("RUN --mount=type=cache needs a target")
+		}
+		id := m.ID
+		if id == "" {
+			id = m.Target
+		}
+		return SecretMount{}, &CacheMount{ID: id, Target: m.Target}, nil
+	case "secret":
+	default:
+		return SecretMount{}, nil, fmt.Errorf("RUN --mount type %q not supported (only secret and cache)", typ)
 	}
 	if m.ID == "" {
-		return SecretMount{}, fmt.Errorf("RUN --mount=type=secret needs an id")
+		return SecretMount{}, nil, fmt.Errorf("RUN --mount=type=secret needs an id")
 	}
 	if m.Target == "" {
 		m.Target = "/run/secrets/" + m.ID
 	}
-	return m, nil
+	return m, nil, nil
 }
 
 // parseExec parses an ENTRYPOINT/CMD value, supporting both the JSON exec form
@@ -216,4 +240,61 @@ func trimQuotes(s string) string {
 		}
 	}
 	return s
+}
+
+// Healthcheck is a parsed HEALTHCHECK, in the shape Docker stores in the image
+// config. Test is ["NONE"] to disable an inherited check.
+type Healthcheck struct {
+	Test          []string      `json:"Test"`
+	Interval      time.Duration `json:"Interval,omitempty"`
+	Timeout       time.Duration `json:"Timeout,omitempty"`
+	StartPeriod   time.Duration `json:"StartPeriod,omitempty"`
+	StartInterval time.Duration `json:"StartInterval,omitempty"`
+	Retries       int           `json:"Retries,omitempty"`
+}
+
+func ParseHealthcheck(args string) (*Healthcheck, error) {
+	rest := strings.TrimSpace(args)
+	if strings.EqualFold(rest, "NONE") {
+		return &Healthcheck{Test: []string{"NONE"}}, nil
+	}
+	h := &Healthcheck{}
+	for strings.HasPrefix(rest, "--") {
+		tok, after, _ := strings.Cut(rest, " ")
+		rest = strings.TrimSpace(after)
+		k, v, ok := strings.Cut(strings.TrimPrefix(tok, "--"), "=")
+		if !ok {
+			return nil, fmt.Errorf("HEALTHCHECK: flag %q needs a value", tok)
+		}
+		var err error
+		switch k {
+		case "interval":
+			h.Interval, err = time.ParseDuration(v)
+		case "timeout":
+			h.Timeout, err = time.ParseDuration(v)
+		case "start-period":
+			h.StartPeriod, err = time.ParseDuration(v)
+		case "start-interval":
+			h.StartInterval, err = time.ParseDuration(v)
+		case "retries":
+			h.Retries, err = strconv.Atoi(v)
+		default:
+			return nil, fmt.Errorf("HEALTHCHECK: unsupported flag %q", tok)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("HEALTHCHECK %s: %w", tok, err)
+		}
+	}
+	kw, cmd, _ := strings.Cut(rest, " ")
+	if !strings.EqualFold(kw, "CMD") || strings.TrimSpace(cmd) == "" {
+		return nil, fmt.Errorf("HEALTHCHECK must be NONE or [flags] CMD <command>")
+	}
+	cmd = strings.TrimSpace(cmd)
+	var argv []string
+	if strings.HasPrefix(cmd, "[") && json.Unmarshal([]byte(cmd), &argv) == nil {
+		h.Test = append([]string{"CMD"}, argv...)
+	} else {
+		h.Test = []string{"CMD-SHELL", cmd}
+	}
+	return h, nil
 }

@@ -27,9 +27,9 @@ func TestBuild_MultiStageCopyFrom(t *testing.T) {
 		t.Skip("pulls alpine + runs apk; skipped in -short")
 	}
 
-	const df = `FROM alpine:3.20 AS build
+	const df = `FROM public.ecr.aws/docker/library/alpine:3.20 AS build
 RUN mkdir -p /out && echo artifact > /out/x
-FROM alpine:3.20
+FROM public.ecr.aws/docker/library/alpine:3.20
 RUN mkdir -p /app
 COPY --from=build /out/x /app/x
 ENV K=v
@@ -90,7 +90,7 @@ func TestBuild_StageWithRunThenFromStage(t *testing.T) {
 		t.Skip("pulls alpine + runs apk; skipped in -short")
 	}
 
-	const df = `FROM alpine:3.20 AS base
+	const df = `FROM public.ecr.aws/docker/library/alpine:3.20 AS base
 RUN echo hi > /etc/marker
 FROM base AS deps
 RUN test -f /etc/marker
@@ -136,7 +136,7 @@ func TestBuild_InheritsBaseConfig(t *testing.T) {
 		t.Skip("pulls alpine; skipped in -short")
 	}
 
-	const df = `FROM alpine:3.20
+	const df = `FROM public.ecr.aws/docker/library/alpine:3.20
 RUN true
 `
 	parsed, err := parse.Parse(df)
@@ -170,7 +170,7 @@ func TestBuild_EntrypointResetsInheritedCmd(t *testing.T) {
 		t.Skip("pulls alpine; skipped in -short")
 	}
 
-	const df = `FROM alpine:3.20
+	const df = `FROM public.ecr.aws/docker/library/alpine:3.20
 ENTRYPOINT ["/bin/echo"]
 `
 	parsed, err := parse.Parse(df)

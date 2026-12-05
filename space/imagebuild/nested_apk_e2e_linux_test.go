@@ -20,7 +20,7 @@ import (
 func TestUnshareStepRunner_E2E_NestedApkResolves(t *testing.T) {
 	skipUnlessRuncE2E(t)
 
-	df, err := parse.Parse(`FROM alpine:3.21
+	df, err := parse.Parse(`FROM public.ecr.aws/docker/library/alpine:3.21
 RUN apk add --no-cache ca-certificates
 `)
 	if err != nil {

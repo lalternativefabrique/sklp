@@ -137,6 +137,7 @@ type imageConfig struct {
 		// Volumes is the OCI image-config VOLUME set ({"/var/lib/x":{}}); each
 		// needs a writable backing since the rootfs is read-only.
 		Volumes map[string]struct{} `json:"Volumes"`
+		Labels  map[string]string   `json:"Labels"`
 		// User is the OCI image-config USER ("101", "nginx", "101:101", "nginx:nginx").
 		// Used to chown named/anon volume host dirs so the container process can
 		// write into them without a chown syscall at runtime.
@@ -153,6 +154,7 @@ type BaseConfig struct {
 	User       string
 	Entrypoint []string
 	Cmd        []string
+	Labels     map[string]string
 }
 
 // PrepareImageWithEnv is PrepareImage plus the base image's OCI Env (the
@@ -189,6 +191,7 @@ func PrepareImageWithConfigFor(ctx context.Context, cacheRoot, ref, arch string)
 		User:       cfg.Config.User,
 		Entrypoint: cfg.Config.Entrypoint,
 		Cmd:        cfg.Config.Cmd,
+		Labels:     cfg.Config.Labels,
 	}, nil
 }
 

@@ -33,7 +33,7 @@ func TestUnshareStepRunner_E2E_ImageToolchainResolvesGOROOT(t *testing.T) {
 
 	const wantGo = "go1.26.6"
 
-	df, err := parse.Parse(`FROM golang:1.26.6-trixie
+	df, err := parse.Parse(`FROM public.ecr.aws/docker/library/golang:1.26.6-trixie
 RUN go env GOROOT && go version
 `)
 	if err != nil {
