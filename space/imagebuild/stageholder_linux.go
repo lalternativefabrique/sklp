@@ -4,6 +4,7 @@ package imagebuild
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -253,6 +254,15 @@ func (f stageFS) cpA(args ...string) error {
 		return cpA(args...)
 	}
 	return f.holder.run(context.Background(), append([]string{"cp", "-a"}, args...)...)
+}
+
+// mkdirAll creates p in a stage rootfs. The build's own uid cannot write into
+// a directory an image user owns, so that case goes through the mapped root.
+func (f stageFS) mkdirAll(p string) error {
+	if err := os.MkdirAll(p, 0o755); err == nil || !errors.Is(err, os.ErrPermission) {
+		return err
+	}
+	return f.run("mkdir", "-p", p)
 }
 
 // run executes argv against stage rootfs as the build's mapped root.

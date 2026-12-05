@@ -52,6 +52,10 @@ COPY --chown=1234:1234 script.sh /ctx/owned.sh
 COPY --chown=daemon script.sh /ctx/named.sh
 COPY --chown=1234:1234 --chmod=0750 sub /ctx/subdir
 COPY --chmod=0600 script.sh /ctx/mode.sh
+RUN mkdir -p /owned && chown 1234:1234 /owned && chmod 0755 /owned
+COPY --from=a /from-stage /owned/new/dir/from-a
+COPY sub /owned/ctx-sub
+WORKDIR /owned/work
 WORKDIR /srv/deep/work/dir
 USER 1234:1234
 `
@@ -380,6 +384,9 @@ func assertEdgeLayer(t *testing.T, l map[string]layerEntry) {
 	check("COPY --chmod on a dir copy", l["/ctx/subdir/inner.txt"].Mode&0o777 == 0o750 && l["/ctx/subdir"].Mode&0o777 == 0o750)
 	check("COPY --chmod on a file", l["/ctx/mode.sh"].Mode&0o777 == 0o600 && l["/ctx/mode.sh"].UID == 0)
 	check("WORKDIR is created", l["/srv/deep/work/dir"].Type == tar.TypeDir)
+	check("COPY --from creates dirs under a non-root-owned dir", l["/owned/new/dir/from-a"].Size == 8)
+	check("COPY creates its dest under a non-root-owned dir", l["/owned/ctx-sub/inner.txt"].Type == tar.TypeReg)
+	check("WORKDIR under a non-root-owned dir", l["/owned/work"].Type == tar.TypeDir)
 }
 
 func sha(s string) string {

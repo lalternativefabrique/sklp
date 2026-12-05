@@ -192,7 +192,7 @@ func extractArchive(fs stageFS, src, dst string) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("list archive: %w", err)
 	}
-	if err := os.MkdirAll(dst, 0o755); err != nil {
+	if err := fs.mkdirAll(dst); err != nil {
 		return nil, err
 	}
 	if err := fs.run("tar", "-x", "--numeric-owner", "-f", src, "-C", dst); err != nil {

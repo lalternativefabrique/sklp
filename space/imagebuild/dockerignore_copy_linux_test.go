@@ -34,7 +34,7 @@ func TestCopyInto_RespectsDockerignore(t *testing.T) {
 	ig := parse.ParseDockerignore(".git\nnode_modules\n.env\n")
 
 	dst := t.TempDir()
-	if err := copyInto(stageFS{}, ctx, dst, "/", ctx, ig); err != nil {
+	if err := copyInto(stageFS{}, ctx, dst, "/", ctx, ig, t.TempDir()); err != nil {
 		t.Fatalf("copyInto: %v", err)
 	}
 

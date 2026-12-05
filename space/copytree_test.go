@@ -88,3 +88,28 @@ func TestCopyTreeKeepsHardlinksAndSetuid(t *testing.T) {
 		t.Errorf("setuid bit lost: %v", a.Mode())
 	}
 }
+
+func TestCopyTreeKeepsModesPastTheUmask(t *testing.T) {
+	orig := subidChownTree
+	t.Cleanup(func() { subidChownTree = orig })
+	subidChownTree = func(string) error { return nil }
+	src := t.TempDir()
+	tmp := filepath.Join(src, "tmp")
+	os.Mkdir(tmp, 0o700)
+	if err := os.Chmod(tmp, 0o777|os.ModeSticky); err != nil {
+		t.Fatal(err)
+	}
+	f := filepath.Join(src, "shared")
+	os.WriteFile(f, []byte("x"), 0o600)
+	os.Chmod(f, 0o666)
+	dst := filepath.Join(t.TempDir(), "out")
+	if err := copyTree(src, dst); err != nil {
+		t.Fatal(err)
+	}
+	if fi, _ := os.Stat(filepath.Join(dst, "tmp")); fi.Mode()&(os.ModePerm|os.ModeSticky) != 0o777|os.ModeSticky {
+		t.Errorf("/tmp-like dir: got %v, want drwxrwxrwt", fi.Mode())
+	}
+	if fi, _ := os.Stat(filepath.Join(dst, "shared")); fi.Mode().Perm() != 0o666 {
+		t.Errorf("world-writable file: got %v", fi.Mode())
+	}
+}
