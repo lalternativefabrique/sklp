@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/lalternativefabrique/sklp/space/pinned"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -37,7 +38,7 @@ func startStageHolder(ctx context.Context) (*stageHolder, error) {
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
-	if err := cmd.Start(); err != nil {
+	if err := pinned.Start(cmd); err != nil {
 		return nil, fmt.Errorf("start stage holder: %w", err)
 	}
 	h := &stageHolder{cmd: cmd, pid: cmd.Process.Pid, done: make(chan struct{})}

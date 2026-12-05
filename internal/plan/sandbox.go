@@ -748,7 +748,7 @@ func runSandboxed(ctx context.Context, spec sandboxSpec) (int, error) {
 	}
 
 	cmd := build(true)
-	if err := cmd.Start(); err != nil {
+	if err := startChild(cmd); err != nil {
 		// On hosts without CAP_SYS_ADMIN / userns nesting Linux refuses
 		// the unshare. Fall back to host network with a clear warning
 		// rather than failing the step.
@@ -757,7 +757,7 @@ func runSandboxed(ctx context.Context, spec sandboxSpec) (int, error) {
 				fmt.Fprintf(spec.Stderr, "[sklp] network: none requested but namespace setup failed (%v); running with host network\n", err)
 			}
 			cmd = build(false)
-			if err := cmd.Start(); err != nil {
+			if err := startChild(cmd); err != nil {
 				return -1, err
 			}
 		} else {

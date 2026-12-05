@@ -42,3 +42,5 @@ func applyFilesystemIsolation(_ *exec.Cmd, spec sandboxSpec, _ string) {
 // MaybeRunSandboxShim is a no-op on macOS (no re-exec shim path) so
 // main() can call it unconditionally for build symmetry.
 func MaybeRunSandboxShim() {}
+
+func startChild(cmd *exec.Cmd) error { return cmd.Start() }
