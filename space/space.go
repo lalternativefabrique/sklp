@@ -1135,7 +1135,7 @@ func (s *Space) handNewVolumes(cnet *spaceNet, ident ociproc.Identity, svcName s
 			}
 			err = cnet.handToChild(owner, hand...)
 		} else {
-			err = lchownAll(hand, wantHost)
+			err = handVolumesShared(hand, wantHost, containerUID)
 		}
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "[sklp deploy] service %q: hand new volumes to uid %d: %v\n", svcName, wantHost, err)
@@ -1200,9 +1200,13 @@ func lstatInImage(imageTree, dest string) (fs.FileInfo, error) {
 	return st, nil
 }
 
-func lchownAll(paths []string, uid int) error {
+func handVolumesShared(paths []string, hostUID, containerUID int) error {
 	for _, p := range paths {
-		if err := os.Lchown(p, uid, uid); err != nil {
+		err := os.Lchown(p, hostUID, hostUID)
+		if errors.Is(err, os.ErrPermission) {
+			err = handToContainerID(p, containerUID)
+		}
+		if err != nil {
 			return err
 		}
 	}
