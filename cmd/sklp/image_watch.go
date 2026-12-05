@@ -153,11 +153,33 @@ func imageWatchList(ctx context.Context, iio *issueIO, args cli.Args) error {
 	if args.Bool("json") {
 		return writeRawJSON(iio.Stdout, body)
 	}
+	fillErrorFromLastRoll(ctx, client, stackID, items)
 	if err := renderImageWatches(iio.Stdout, items, time.Now()); err != nil {
 		return err
 	}
 	warnIfPollerDown(ctx, client, iio.Stderr)
 	return nil
+}
+
+// fillErrorFromLastRoll covers core leaving last_error empty on a watch whose
+// roll failed: the reason then only lives on the roll row.
+func fillErrorFromLastRoll(ctx context.Context, client *apiclient.Client, stackID string, items []imageWatchItem) {
+	for i := range items {
+		it := &items[i]
+		if it.LastError != "" || it.Status != "failed" {
+			continue
+		}
+		body, _, err := client.Get(ctx, fmt.Sprintf("/api/stacks/%s/image-watches/%s/rolls?limit=1",
+			url.PathEscape(stackID), url.PathEscape(it.ID)))
+		if err != nil {
+			continue
+		}
+		var rolls []imageWatchRoll
+		if json.Unmarshal(body, &rolls) != nil || len(rolls) == 0 || !rollWentWrong(rolls[0]) {
+			continue
+		}
+		it.LastError = "last roll: " + emptyDash(rolls[0].ErrorMessage)
+	}
 }
 
 func warnIfPollerDown(ctx context.Context, client *apiclient.Client, w io.Writer) {

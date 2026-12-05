@@ -32,6 +32,8 @@ type imageWatchServer struct {
 	pollerState string
 	checked     []string
 	rollsQuery  string
+
+	lungorRollsQuery string
 }
 
 func (s *imageWatchServer) start(t *testing.T) {
@@ -49,6 +51,14 @@ func (s *imageWatchServer) start(t *testing.T) {
 				{"id": "w-core-222", "name": "skalpai-core", "service": "core", "node_space": "skalpai-production",
 					"image_repo": "rg/skalpai/core", "enabled": true, "current_tag": "20261130-0900-bbb",
 					"status": "held", "held_tag": "20261201-1100-ccc", "last_error": "rollout\nrolled back"},
+				{"id": "w-lungor-333", "name": "lungor-core", "service": "core", "node_space": "lungor-production",
+					"image_repo": "rg/lungor/core", "enabled": true, "current_tag": "20261202-1740-fff", "status": "failed"},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/stacks/stack1/image-watches/w-lungor-333/rolls":
+			s.lungorRollsQuery = r.URL.RawQuery
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{"to_tag": "20261202-1740-fff", "result": "failed", "error_message": "rollout outcome not observed within 8m0s",
+					"created_at": time.Now()},
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/api/image-watch-poller/status":
 			_ = json.NewEncoder(w).Encode(map[string]any{"state": s.pollerState, "last_error": "registry 401"})
@@ -84,19 +94,23 @@ func TestImageWatchList_ResolvesStackFromProject(t *testing.T) {
 	}
 	got := out.String()
 	lines := strings.Split(strings.TrimSpace(got), "\n")
-	if len(lines) != 3 {
-		t.Fatalf("want header + 2 rows, got:\n%s", got)
+	if len(lines) != 4 {
+		t.Fatalf("want header + 3 rows, got:\n%s", got)
 	}
-	if !strings.HasPrefix(lines[1], "skalpai-core") {
+	if !strings.HasPrefix(lines[1], "lungor-core") || !strings.HasPrefix(lines[2], "skalpai-core") {
 		t.Errorf("rows must be sorted by name, got:\n%s", got)
 	}
-	for _, want := range []string{"held (held 20261201-1100-ccc)", "3m ago", "rollout rolled back", "20261201-1000-aaa"} {
+	for _, want := range []string{"held (held 20261201-1100-ccc)", "3m ago", "rollout rolled back", "20261201-1000-aaa",
+		"last roll: rollout outcome not observed within 8m0s"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("output lacks %q:\n%s", want, got)
 		}
 	}
 	if errOut.Len() != 0 {
 		t.Errorf("no warning expected while the poller runs, got %q", errOut.String())
+	}
+	if s.lungorRollsQuery != "limit=1" {
+		t.Errorf("a failed watch with no last_error must fetch its latest roll only, query = %q", s.lungorRollsQuery)
 	}
 }
 
