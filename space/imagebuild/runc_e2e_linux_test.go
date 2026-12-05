@@ -14,6 +14,7 @@ import (
 	"github.com/lalternativefabrique/sklp/space/embed"
 	"github.com/lalternativefabrique/sklp/space/ociproc"
 	"github.com/lalternativefabrique/sklp/space/runnerbuild"
+	"github.com/lalternativefabrique/sklp/space/spacenet"
 )
 
 // skipUnlessRuncE2E gates the real `runc run` builds: they pull alpine and need
@@ -35,6 +36,9 @@ func skipUnlessRuncE2E(t *testing.T) {
 // would re-run the test suite instead of installing the routes.
 func TestMain(m *testing.M) {
 	ociproc.MaybeRunBlackholeHook() // no-op unless the hook marker env is set
+	spacenet.MaybeRunSubidRemove()
+	spacenet.MaybeRunWorker()
+	spacenet.MaybeRunAttachHook()
 	os.Exit(m.Run())
 }
 

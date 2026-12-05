@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lalternativefabrique/sklp/internal/integtest"
 	"github.com/lalternativefabrique/sklp/space/runnerbuild"
@@ -25,7 +26,7 @@ func startTestHolder(t *testing.T) *stageHolder {
 	if runnerbuild.NestedUserns() {
 		t.Skip("already in a user namespace: the build copies stages there")
 	}
-	h, err := startStageHolder()
+	h, err := startStageHolder(context.Background())
 	if err != nil {
 		integtest.Demand(t, err.Error())
 		t.Skipf("stage holder unavailable: %v", err)
@@ -181,9 +182,29 @@ func TestStageHolder_CopyRootfsToOutlivesClose(t *testing.T) {
 	}
 }
 
+func TestStageHolder_DiesWithTheBuildContext(t *testing.T) {
+	integtest.SkipUnlessRootlessBuild(t)
+	if runnerbuild.NestedUserns() {
+		t.Skip("already in a user namespace")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	h, err := startStageHolder(ctx)
+	if err != nil {
+		integtest.Demand(t, err.Error())
+		t.Skipf("stage holder unavailable: %v", err)
+	}
+	cancel()
+	select {
+	case <-h.done:
+	case <-time.After(5 * time.Second):
+		h.close()
+		t.Fatal("holder still alive 5s after the build context was cancelled")
+	}
+}
+
 func TestOpenStageHolder_SkipsARunnerThatCannotFollow(t *testing.T) {
 	steps := runnerbuild.UnshareStepRunner{}
-	h, got := openStageHolder(steps, Options{})
+	h, got := openStageHolder(context.Background(), steps, Options{})
 	if h != nil {
 		h.close()
 		t.Fatal("a runner without InNamespaceOf must keep the copy path")

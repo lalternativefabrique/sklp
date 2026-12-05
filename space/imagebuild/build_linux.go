@@ -146,15 +146,24 @@ func Build(ctx context.Context, cacheRoot, workDir string, df *parse.Dockerfile,
 		}
 		opts.ContextDir = abs
 	}
-	holder, steps := openStageHolder(steps, opts)
-	opts.fs = stageFS{holder: holder}
-	res, err := build(ctx, cacheRoot, workDir, df, opts, steps)
-	if err != nil {
+	holder, inHolder := openStageHolder(ctx, steps, opts)
+	if holder != nil {
+		opts.fs = stageFS{holder: holder}
+		res, err := build(ctx, cacheRoot, workDir, df, opts, inHolder)
+		if err == nil {
+			res.holder = holder
+			return res, nil
+		}
+		lost := holder.exited()
 		holder.close()
-		return Result{}, err
+		if !lost || ctx.Err() != nil {
+			return Result{}, err
+		}
+		opts.progressf("overlay holder lost (%s), rebuilding with copied stages", holder.cmd.ProcessState)
+		workDir = filepath.Join(workDir, "copied")
 	}
-	res.holder = holder
-	return res, nil
+	opts.fs = stageFS{}
+	return build(ctx, cacheRoot, workDir, df, opts, steps)
 }
 
 func build(ctx context.Context, cacheRoot, workDir string, df *parse.Dockerfile, opts Options, steps runnerbuild.StepRunner) (Result, error) {

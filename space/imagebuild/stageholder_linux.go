@@ -26,12 +26,12 @@ type stageHolder struct {
 	done chan struct{}
 }
 
-func startStageHolder() (*stageHolder, error) {
+func startStageHolder(ctx context.Context) (*stageHolder, error) {
 	ident, err := ociproc.ResolveIdentity(os.Getuid(), os.Getgid())
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.Command("unshare", holderArgs(ident)...)
+	cmd := exec.CommandContext(ctx, "unshare", holderArgs(ident)...)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
@@ -87,9 +87,25 @@ func (h *stageHolder) command(ctx context.Context, argv ...string) *exec.Cmd {
 func (h *stageHolder) run(ctx context.Context, argv ...string) error {
 	out, err := h.command(ctx, argv...).CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("%s: %w: %s", argv[0], err, strings.TrimSpace(string(out)))
+		return fmt.Errorf("%s: %w: %s%s", argv[0], err, strings.TrimSpace(string(out)), h.exitNote())
 	}
 	return nil
+}
+
+func (h *stageHolder) exitNote() string {
+	if !h.exited() {
+		return ""
+	}
+	return fmt.Sprintf(" (stage holder %d exited: %s)", h.pid, h.cmd.ProcessState)
+}
+
+func (h *stageHolder) exited() bool {
+	select {
+	case <-h.done:
+		return true
+	default:
+		return false
+	}
 }
 
 // mountOverlay mounts lowers (topmost first) under upper at merged.
@@ -130,14 +146,14 @@ func (h *stageHolder) close() {
 // its namespaces. Nested in a user namespace already (a Space CI runner), or
 // when the holder cannot start, the build copies every stage instead, as
 // BuildKit's native snapshotter and containers/storage's vfs driver do.
-func openStageHolder(steps runnerbuild.StepRunner, opts Options) (*stageHolder, runnerbuild.StepRunner) {
+func openStageHolder(ctx context.Context, steps runnerbuild.StepRunner, opts Options) (*stageHolder, runnerbuild.StepRunner) {
 	enterable, ok := steps.(interface {
 		InNamespaceOf(pid int) runnerbuild.StepRunner
 	})
 	if !ok || runnerbuild.NestedUserns() {
 		return nil, steps
 	}
-	h, err := startStageHolder()
+	h, err := startStageHolder(ctx)
 	if err != nil {
 		opts.progressf("overlay unavailable, stages are copied: %v", err)
 		return nil, steps
