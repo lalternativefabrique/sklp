@@ -487,6 +487,9 @@ func runStage(ctx context.Context, df *parse.Dockerfile, stageRootfs []string, i
 			}
 
 		case parse.OpEnv:
+			if err := flushRuns(); err != nil {
+				return fmt.Errorf("stage %d: run before env: %w", idx, err)
+			}
 			// One ENV may declare several KEY=value pairs (and they may be
 			// backslash-continued across lines, joined by the parser). Handle them
 			// all, not just the first '=' — else `ENV A=a B=b` mis-parses as
@@ -498,6 +501,9 @@ func runStage(ctx context.Context, df *parse.Dockerfile, stageRootfs []string, i
 				res.Env = upsertEnv(res.Env, e.Key, e.Value)
 			}
 		case parse.OpWorkdir:
+			if err := flushRuns(); err != nil {
+				return fmt.Errorf("stage %d: run before workdir: %w", idx, err)
+			}
 			w := strings.TrimSpace(in.Args)
 			// WORKDIR may be relative to the previous one (Docker semantics).
 			if !strings.HasPrefix(w, "/") {
