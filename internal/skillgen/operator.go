@@ -28,6 +28,8 @@ var OperatorCommands = []string{
 	"sklp deploy mesh ls",
 	"sklp deploy datastores",
 	"sklp deploy restores",
+	"sklp image-watch ls -project <id>",
+	"sklp image-watch rolls <name> -project <id>",
 	"sklp flow start <name>",
 	"sklp flow end",
 	"sklp flow end --local",
@@ -66,6 +68,7 @@ func operatorSkill(v Vars) Skill {
 	b.WriteString("| a shell in a service | `sklp deploy exec <service> -space <space> -- <cmd>` | |\n")
 	b.WriteString("| the WireGuard mesh | `sklp deploy mesh ls` | peers, mesh IPs, sign keys |\n")
 	b.WriteString("| the local stack | `sklp dev` (`sklp dev --validate` parses only) | contract: `.sklp/<stack>/dev.yaml` |\n")
+	b.WriteString("| why an image did or did not roll | `sklp image-watch ls -project <id>` / `sklp image-watch rolls <name> -project <id>` | core's watches: current tag, last poll, roll history with the failed roll's log; `check <name>` polls now |\n")
 	b.WriteString("| a bug to file | `sklp issue new <title> --type bug --body <text>` | |\n")
 	b.WriteString("| cache size | `sklp cache status` / `sklp clean --dry-run` | see rules |\n\n")
 
