@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -565,6 +566,9 @@ func doCopy(df *parse.Dockerfile, stageRootfs []string, idx int, rootfs string, 
 		dstDecl += "/"
 	}
 	dstAbs := filepath.Join(rootfs, dst)
+	_, statErr := os.Lstat(dstAbs)
+	dstCreated := os.IsNotExist(statErr)
+	var copied []string
 	for _, s := range c.Srcs {
 		// Docker expands wildcards in COPY sources (e.g. `pnpm-lock.yaml*`,
 		// `*.json`). Glob each source against its root; a source with no meta
@@ -581,9 +585,99 @@ func doCopy(df *parse.Dockerfile, stageRootfs []string, idx int, rootfs string, 
 			if err := copyInto(opts.fs, srcAbs, dstAbs, dstDecl, srcRoot, ig); err != nil {
 				return fmt.Errorf("%s -> %s: %w", s, c.Dst, err)
 			}
+			copied = append(copied, copiedPaths(srcAbs, dstAbs, dstDecl)...)
+		}
+	}
+	if dstCreated && (c.Chown != "" || c.Chmod != "") {
+		if fi, err := os.Stat(dstAbs); err == nil && fi.IsDir() {
+			copied = append(copied, dstAbs)
+		}
+	}
+	return applyCopyOwnership(opts.fs, rootfs, c, copied)
+}
+
+// copiedPaths names what copyInto wrote for srcAbs: the entries of a copied
+// directory, or the single file target.
+func copiedPaths(srcAbs, dstAbs, dstDecl string) []string {
+	fi, err := os.Stat(srcAbs)
+	if err != nil {
+		return nil
+	}
+	if !fi.IsDir() {
+		if strings.HasSuffix(dstDecl, "/") {
+			return []string{filepath.Join(dstAbs, filepath.Base(srcAbs))}
+		}
+		return []string{dstAbs}
+	}
+	entries, err := os.ReadDir(srcAbs)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, e := range entries {
+		p := filepath.Join(dstAbs, e.Name())
+		if _, err := os.Lstat(p); err == nil {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func applyCopyOwnership(fs stageFS, rootfs string, c parse.CopySpec, paths []string) error {
+	if len(paths) == 0 {
+		return nil
+	}
+	if c.Chown != "" {
+		uid, gid, err := resolveOwner(rootfs, c.Chown)
+		if err != nil {
+			return err
+		}
+		if err := fs.run(append([]string{"chown", "-hR", fmt.Sprintf("%d:%d", uid, gid)}, paths...)...); err != nil {
+			return fmt.Errorf("COPY --chown=%s: %w", c.Chown, err)
+		}
+	}
+	if c.Chmod != "" {
+		if err := fs.run(append([]string{"chmod", "-R", c.Chmod}, paths...)...); err != nil {
+			return fmt.Errorf("COPY --chmod=%s: %w", c.Chmod, err)
 		}
 	}
 	return nil
+}
+
+// resolveOwner turns a --chown value into numeric ids, looking names up in the
+// stage's own /etc/passwd and /etc/group as Docker does. A user without a group
+// takes the user's uid as gid, which is Docker's rule too.
+func resolveOwner(rootfs, spec string) (int, int, error) {
+	user, group, hasGroup := strings.Cut(spec, ":")
+	uid, err := lookupID(filepath.Join(rootfs, "etc", "passwd"), user)
+	if err != nil {
+		return 0, 0, fmt.Errorf("COPY --chown=%s: user %w", spec, err)
+	}
+	if !hasGroup {
+		return uid, uid, nil
+	}
+	gid, err := lookupID(filepath.Join(rootfs, "etc", "group"), group)
+	if err != nil {
+		return 0, 0, fmt.Errorf("COPY --chown=%s: group %w", spec, err)
+	}
+	return uid, gid, nil
+}
+
+func lookupID(dbFile, name string) (int, error) {
+	if id, err := strconv.Atoi(name); err == nil {
+		return id, nil
+	}
+	b, err := os.ReadFile(dbFile)
+	if err != nil {
+		return 0, fmt.Errorf("%q: %w", name, err)
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		f := strings.Split(line, ":")
+		if len(f) >= 3 && f[0] == name {
+			return strconv.Atoi(f[2])
+		}
+	}
+	return 0, fmt.Errorf("%q not found in %s", name, filepath.Base(dbFile))
 }
 
 // shellQuoteArg single-quotes a path for use in the in-rootfs shell (the WORKDIR
@@ -676,13 +770,16 @@ func cpA(args ...string) error {
 }
 
 func cpArgv(nested bool, uid int, args []string) []string {
+	return usernsArgv(nested, uid, append([]string{"cp", "-a"}, args...))
+}
+
+func usernsArgv(nested bool, uid int, argv []string) []string {
 	if nested || uid == 0 {
-		return append([]string{"cp", "-a"}, args...)
+		return argv
 	}
-	argv := []string{"unshare", "--user", "--map-root-user",
+	return append([]string{"unshare", "--user", "--map-root-user",
 		"--map-users=1:100000:65535", "--map-groups=1:100000:65535",
-		"--fork", "cp", "-a"}
-	return append(argv, args...)
+		"--fork"}, argv...)
 }
 
 // copyInto copies a host/stage path into the destination, creating parent dirs.

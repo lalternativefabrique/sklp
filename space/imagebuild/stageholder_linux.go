@@ -173,6 +173,19 @@ func (f stageFS) cpA(args ...string) error {
 	return f.holder.run(context.Background(), append([]string{"cp", "-a"}, args...)...)
 }
 
+// run executes argv against stage rootfs as the build's mapped root.
+func (f stageFS) run(argv ...string) error {
+	if f.holder != nil {
+		return f.holder.run(context.Background(), argv...)
+	}
+	full := usernsArgv(runnerbuild.NestedUserns(), os.Getuid(), argv)
+	out, err := exec.Command(full[0], full[1:]...).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%s: %w: %s", argv[0], err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
 // copyTree copies a whole rootfs, owners and device nodes included.
 func (f stageFS) copyTree(src, dst string) error {
 	if err := os.MkdirAll(dst, 0o755); err != nil {

@@ -2,6 +2,7 @@ package imagebuild
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -12,6 +13,7 @@ import (
 type CopySpec struct {
 	From  string   // stage ref for --from=, "" = host build context
 	Chown string   // --chown=uid:gid (optional; "" = preserve)
+	Chmod string   // --chmod=<octal> (optional; "" = preserve)
 	Srcs  []string // one or more source paths
 	Dst   string   // destination path
 }
@@ -29,12 +31,14 @@ func ParseCopy(args string) (CopySpec, error) {
 			c.From = strings.TrimPrefix(f, "--from=")
 		case strings.HasPrefix(f, "--chown="):
 			c.Chown = strings.TrimPrefix(f, "--chown=")
-		case strings.HasPrefix(f, "--"):
-			// Tolerate but ignore other COPY flags (--link, --chmod) for now;
-			// they do not change WHICH bytes land, only metadata we can refine.
-			if eq := strings.IndexByte(f, '='); eq < 0 {
-				return CopySpec{}, fmt.Errorf("COPY: unsupported flag %q", f)
+		case strings.HasPrefix(f, "--chmod="):
+			c.Chmod = strings.TrimPrefix(f, "--chmod=")
+			if _, err := strconv.ParseUint(c.Chmod, 8, 32); err != nil {
+				return CopySpec{}, fmt.Errorf("COPY --chmod=%q: only octal modes are supported", c.Chmod)
 			}
+		case f == "--link" || strings.HasPrefix(f, "--link="):
+		case strings.HasPrefix(f, "--"):
+			return CopySpec{}, fmt.Errorf("COPY: unsupported flag %q", f)
 		default:
 			paths = append(paths, f)
 		}

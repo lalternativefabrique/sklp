@@ -184,17 +184,17 @@ func writeLayerBlob(ctx context.Context, holder *stageHolder, rootfs, blobs stri
 func tarRootfsInUserns(ctx context.Context, holder *stageHolder, rootfs string, dst io.Writer) error {
 	var cmd *exec.Cmd
 	if holder != nil {
-		cmd = holder.command(ctx, "tar", "-c", "--numeric-owner", "-C", rootfs, ".")
+		cmd = holder.command(ctx, "tar", "-c", "--numeric-owner", "--xattrs", "--xattrs-include=security.capability", "-C", rootfs, ".")
 	} else if runnerbuild.NestedUserns() {
 		// Already root against the build's mapping (a Space CI runner): a nested
 		// child uid_map may only name uids the parent maps, and unshare --user
 		// there is refused outright, even for --map-root-user's identity map.
-		cmd = exec.CommandContext(ctx, "tar", "-c", "--numeric-owner", "-C", rootfs, ".")
+		cmd = exec.CommandContext(ctx, "tar", "-c", "--numeric-owner", "--xattrs", "--xattrs-include=security.capability", "-C", rootfs, ".")
 	} else {
 		args := []string{"--user", "--map-root-user",
 			"--map-users=1:100000:65535", "--map-groups=1:100000:65535",
 			"--mount", "--pid", "--fork",
-			"tar", "-c", "--numeric-owner", "-C", rootfs, "."}
+			"tar", "-c", "--numeric-owner", "--xattrs", "--xattrs-include=security.capability", "-C", rootfs, "."}
 		cmd = exec.CommandContext(ctx, "unshare", args...)
 	}
 	cmd.Stdout = dst
