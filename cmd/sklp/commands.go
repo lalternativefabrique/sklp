@@ -45,6 +45,7 @@ func rootCommand() cli.Command {
 			gatewayCommand(),
 			authCommand(),
 			registryCommand(),
+			imageWatchCommand(),
 			issueCommand(),
 			projectCommand(),
 			whoamiCommand(),

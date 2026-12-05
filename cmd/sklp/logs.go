@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lalternativefabrique/sklp/cmd/sklp/internal/apiclient"
 	"github.com/lalternativefabrique/sklp/internal/cli"
 )
 
@@ -49,6 +50,29 @@ type stackLogPage struct {
 // projectStack is the sliver of ProjectResponse used to derive the stack id.
 type projectStack struct {
 	StackID string `json:"stack_id"`
+}
+
+// resolveStackID returns stackFlag when set, otherwise the stack the project
+// belongs to. Ownership is authorised server-side on the stack.
+func resolveStackID(ctx context.Context, client *apiclient.Client, stackFlag, projectID string) (string, error) {
+	if stackFlag != "" {
+		return stackFlag, nil
+	}
+	if projectID == "" {
+		return "", errors.New("specify --project or --stack, or set SKLP_PROJECT")
+	}
+	body, status, err := client.Get(ctx, "/api/projects/"+url.PathEscape(projectID))
+	if err != nil {
+		return "", wrapAPIError(err, status)
+	}
+	var p projectStack
+	if err := json.Unmarshal(body, &p); err != nil {
+		return "", fmt.Errorf("parse project: %w", err)
+	}
+	if p.StackID == "" {
+		return "", fmt.Errorf("project %s belongs to no stack; pass --stack", projectID)
+	}
+	return p.StackID, nil
 }
 
 // logsIO bundles stdout/stderr for injection in tests. Color is resolved once
@@ -178,26 +202,14 @@ func runLogs(ctx context.Context, lio *logsIO, args cli.Args) error {
 		return err
 	}
 
-	stackID := args.String("stack")
 	projects := splitProjectIDs(args.String("project"))
-	if stackID == "" {
-		if len(projects) == 0 {
-			return errors.New("specify --project or --stack, or set SKLP_PROJECT")
-		}
-		// Derive the stack from the first project rather than introducing a
-		// second env var. Ownership is authorised server-side on the stack.
-		body, status, err := client.Get(ctx, "/api/projects/"+url.PathEscape(projects[0]))
-		if err != nil {
-			return wrapAPIError(err, status)
-		}
-		var p projectStack
-		if err := json.Unmarshal(body, &p); err != nil {
-			return fmt.Errorf("parse project: %w", err)
-		}
-		if p.StackID == "" {
-			return fmt.Errorf("project %s belongs to no stack; pass --stack", projects[0])
-		}
-		stackID = p.StackID
+	firstProject := ""
+	if len(projects) > 0 {
+		firstProject = projects[0]
+	}
+	stackID, err := resolveStackID(ctx, client, args.String("stack"), firstProject)
+	if err != nil {
+		return err
 	}
 	if len(projects) > 0 {
 		q.Set("project_ids", strings.Join(projects, ","))
