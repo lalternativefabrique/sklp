@@ -708,6 +708,25 @@ func InstallLocalImage(cacheRoot, ref, digest string, configJSON []byte, srcRoot
 	return nil
 }
 
+// LocalImageInstalled reports whether ref still resolves from the runtime image
+// store without a registry, the way a push: false build left it.
+func LocalImageInstalled(ref string) bool {
+	root, err := RuntimeCacheRoot()
+	if err != nil {
+		return false
+	}
+	normalized, err := normalizeRef(ref)
+	if err != nil {
+		return false
+	}
+	dg := readCachedDigest(root, normalized, runtime.GOARCH)
+	if dg == "" {
+		return false
+	}
+	_, err = os.Stat(filepath.Join(root, "rootfs", dg, ".extracted"))
+	return err == nil
+}
+
 // copyTree copies a directory tree, preserving mode and symlinks. Ownership is
 // not preserved: a rootless build already produced the tree as the host uid,
 // which is what the runtime expects to bind-mount read-only.

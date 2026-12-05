@@ -578,3 +578,7 @@ func waitRollout(ctx context.Context, repo, image string, stdout, stderr io.Writ
 	}
 	return err
 }
+
+func init() {
+	localImageInstalled = space.LocalImageInstalled
+}

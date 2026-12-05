@@ -50,6 +50,17 @@ type RemoteCache interface {
 	HasCAS(ctx context.Context, sha string) (bool, error)
 }
 
+// localImageInstalled reports whether a push: false image is still in the
+// local image store. Off Linux there is no such store and it stays true.
+var localImageInstalled = func(string) bool { return true }
+
+// localImageGone reports a push: false publish step whose image was removed
+// since it ran: replaying its log would claim an install that no longer exists.
+func localImageGone(step CIStep) bool {
+	p := step.Publish
+	return step.StepKind == KindCIStepPublish && p != nil && !p.Push && !localImageInstalled(p.Image+":"+p.Tag)
+}
+
 // CachedNote is the per-step note surfaced via OnStepEnd when the
 // executor served a result from the content-addressed cache. Stable
 // for tests and the pretty reporter.
@@ -397,7 +408,7 @@ func runStep(ctx context.Context, cfg CIExecConfig, step CIStep, stepKey, secret
 	// bypass (-no-cache), or a step that declared `cache: false` because
 	// its effect lands outside the repo. Gates BOTH lookup and store —
 	// caching an opted-out step would let a LATER run replay it.
-	useCache := cfg.Cache != nil && !cfg.NoCache && !step.NoCache
+	useCache := cfg.Cache != nil && !cfg.NoCache && !step.NoCache && !localImageGone(step)
 
 	// Cache lookup BEFORE we even announce the step started — on a
 	// hit we want to report `cached` directly, not show a spinner
