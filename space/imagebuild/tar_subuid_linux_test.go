@@ -45,7 +45,7 @@ func TestTarRootfsReadsSubuidOwnedDir(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
-	if err := tarRootfsInUserns(context.Background(), rootfs, &buf); err != nil {
+	if err := tarRootfsInUserns(context.Background(), nil, rootfs, &buf); err != nil {
 		t.Fatalf("tar rootfs: %v", err)
 	}
 

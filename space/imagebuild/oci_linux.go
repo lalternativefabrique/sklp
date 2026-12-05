@@ -54,7 +54,7 @@ func ExportImage(ctx context.Context, res Result, layoutDir string) (Image, erro
 	// 1. Layer: tar the whole final rootfs, gzip it, capturing BOTH the
 	//    compressed digest (the layer blob name) and the uncompressed digest
 	//    (the diff_id the config references).
-	layerDesc, diffID, err := writeLayerBlob(ctx, res.Rootfs, blobs)
+	layerDesc, diffID, err := writeLayerBlob(ctx, res.holder, res.Rootfs, blobs)
 	if err != nil {
 		return Image{}, fmt.Errorf("write layer: %w", err)
 	}
@@ -121,7 +121,7 @@ func ExportImage(ctx context.Context, res Result, layoutDir string) (Image, erro
 // The tar runs inside a user namespace with the same uid mapping the RUN steps
 // used, so files chowned to mapped subuid ranges (e.g. apt cache dirs written
 // as container-root) are readable.
-func writeLayerBlob(ctx context.Context, rootfs, blobs string) (ocispec.Descriptor, digest.Digest, error) {
+func writeLayerBlob(ctx context.Context, holder *stageHolder, rootfs, blobs string) (ocispec.Descriptor, digest.Digest, error) {
 	tmp, err := os.CreateTemp(blobs, "layer-*.tmp")
 	if err != nil {
 		return ocispec.Descriptor{}, "", err
@@ -136,7 +136,7 @@ func writeLayerBlob(ctx context.Context, rootfs, blobs string) (ocispec.Descript
 	diffDigester := sha256.New()
 	tarDest := io.MultiWriter(gzw, diffDigester)
 
-	if err := tarRootfsInUserns(ctx, rootfs, tarDest); err != nil {
+	if err := tarRootfsInUserns(ctx, holder, rootfs, tarDest); err != nil {
 		tmp.Close()
 		return ocispec.Descriptor{}, "", fmt.Errorf("tar rootfs: %w", err)
 	}
@@ -181,9 +181,11 @@ func writeLayerBlob(ctx context.Context, rootfs, blobs string) (ocispec.Descript
 //
 // `tar -c --numeric-owner` produces OCI-compatible archives: numeric uid/gid,
 // no local username resolution.
-func tarRootfsInUserns(ctx context.Context, rootfs string, dst io.Writer) error {
+func tarRootfsInUserns(ctx context.Context, holder *stageHolder, rootfs string, dst io.Writer) error {
 	var cmd *exec.Cmd
-	if runnerbuild.NestedUserns() {
+	if holder != nil {
+		cmd = holder.command(ctx, "tar", "-c", "--numeric-owner", "-C", rootfs, ".")
+	} else if runnerbuild.NestedUserns() {
 		// Already root against the build's mapping (a Space CI runner): a nested
 		// child uid_map may only name uids the parent maps, and unshare --user
 		// there is refused outright, even for --map-root-user's identity map.
