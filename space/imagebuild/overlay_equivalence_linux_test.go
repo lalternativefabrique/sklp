@@ -28,7 +28,7 @@ import (
 )
 
 const edgeDockerfile = `ARG ALPINE=3.20
-FROM alpine:${ALPINE} AS a
+FROM public.ecr.aws/docker/library/alpine:${ALPINE} AS a
 RUN echo stage-a > /from-stage
 FROM a AS b
 RUN echo stage-b > /from-stage
@@ -150,7 +150,7 @@ func TestBuild_LostHolderRebuildsWithCopies(t *testing.T) {
 	if runnerbuild.NestedUserns() {
 		t.Skip("nested in a user namespace: no holder to lose")
 	}
-	df, err := parse.Parse("FROM alpine:3.20 AS a\nRUN echo a > /a\nFROM a\nRUN echo b > /b\nCOPY --from=a /a /copied-a\n")
+	df, err := parse.Parse("FROM public.ecr.aws/docker/library/alpine:3.20 AS a\nRUN echo a > /a\nFROM a\nRUN echo b > /b\nCOPY --from=a /a /copied-a\n")
 	if err != nil {
 		t.Fatal(err)
 	}
