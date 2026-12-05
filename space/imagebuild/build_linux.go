@@ -172,7 +172,7 @@ func Build(ctx context.Context, cacheRoot, workDir string, df *parse.Dockerfile,
 				return Result{}, fmt.Errorf("stage %d: FROM %q references an unbuilt stage", i, st.BaseStageRef)
 			}
 			opts.progressf("  copying stage %q rootfs", st.BaseStageRef)
-			if err := opts.timed("copy stage rootfs", func() error { return copyTree(src, rootfs) }); err != nil {
+			if err := opts.timed("copy stage rootfs", func() error { return copyTree(ctx, src, rootfs) }); err != nil {
 				return Result{}, fmt.Errorf("stage %d: copy base stage: %w", i, err)
 			}
 			stageCfg[i] = cfgForStageRef(df, stageRes, st.BaseStageRef)
@@ -189,7 +189,7 @@ func Build(ctx context.Context, cacheRoot, workDir string, df *parse.Dockerfile,
 				return Result{}, fmt.Errorf("stage %d: pull base %q: %w", i, st.BaseImage, err)
 			}
 			opts.progressf("  copying base rootfs (this can take a moment for a large base)")
-			if err := opts.timed("copy base rootfs", func() error { return copyTree(baseRootfs, rootfs) }); err != nil {
+			if err := opts.timed("copy base rootfs", func() error { return copyTree(ctx, baseRootfs, rootfs) }); err != nil {
 				return Result{}, fmt.Errorf("stage %d: copy base image: %w", i, err)
 			}
 			stageCfg[i] = cfg
@@ -429,7 +429,7 @@ func runStage(ctx context.Context, df *parse.Dockerfile, stageRootfs []string, i
 			}
 			opts.progressf("  COPY %s", abbrev(in.Args))
 			if err := opts.timed("COPY", func() error {
-				return doCopy(df, stageRootfs, idx, rootfs, in, opts, curWorkdir)
+				return doCopy(ctx, df, stageRootfs, idx, rootfs, in, opts, curWorkdir)
 			}); err != nil {
 				return fmt.Errorf("stage %d line %d: copy: %w", idx, in.Line, err)
 			}
@@ -477,7 +477,7 @@ func runStage(ctx context.Context, df *parse.Dockerfile, stageRootfs []string, i
 
 // doCopy executes a COPY instruction: from a prior stage rootfs (--from) or the
 // host build context, into the current rootfs.
-func doCopy(df *parse.Dockerfile, stageRootfs []string, idx int, rootfs string, in parse.Instruction, opts Options, curWorkdir string) error {
+func doCopy(ctx context.Context, df *parse.Dockerfile, stageRootfs []string, idx int, rootfs string, in parse.Instruction, opts Options, curWorkdir string) error {
 	c, err := parse.ParseCopy(in.Args)
 	if err != nil {
 		return err
@@ -520,7 +520,7 @@ func doCopy(df *parse.Dockerfile, stageRootfs []string, idx int, rootfs string, 
 			matches = []string{filepath.Join(srcRoot, s)}
 		}
 		for _, srcAbs := range matches {
-			if err := copyInto(srcAbs, dstAbs, dstDecl, srcRoot, ig); err != nil {
+			if err := copyInto(ctx, srcAbs, dstAbs, dstDecl, srcRoot, ig); err != nil {
 				return fmt.Errorf("%s -> %s: %w", s, c.Dst, err)
 			}
 		}
@@ -600,9 +600,9 @@ func mergeEnv(base, over []string) []string {
 // Real root of the initial namespace (the macOS vz guest, a privileged CI pod)
 // also runs cp directly: --map-root-user alone maps only id 0, so cp's chown to
 // any other owner of the source (gid shadow, utmp, mail…) fails with EINVAL.
-func cpA(args ...string) error {
+func cpA(ctx context.Context, args ...string) error {
 	argv := cpArgv(runnerbuild.NestedUserns(), os.Getuid(), args)
-	out, err := exec.Command(argv[0], argv[1:]...).CombinedOutput()
+	out, err := exec.CommandContext(ctx, argv[0], argv[1:]...).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("%w: %s", err, string(out))
 	}
@@ -615,17 +615,17 @@ func cpArgv(nested bool, uid int, args []string) []string {
 	}
 	argv := []string{"unshare", "--user", "--map-root-user",
 		"--map-users=1:100000:65535", "--map-groups=1:100000:65535",
-		"--fork", "cp", "-a"}
+		"--fork", "--kill-child", "cp", "-a"}
 	return append(argv, args...)
 }
 
 // copyTree copies a whole rootfs (cp -a, preserves modes/owners/symlinks/devs)
 // inside the mapped-root userns so subuid-owned files copy faithfully.
-func copyTree(src, dst string) error {
+func copyTree(ctx context.Context, src, dst string) error {
 	if err := os.MkdirAll(dst, 0o755); err != nil {
 		return err
 	}
-	return cpA(src+"/.", dst)
+	return cpA(ctx, src+"/.", dst)
 }
 
 // copyInto copies a host/stage path into the destination, creating parent dirs.
@@ -634,7 +634,7 @@ func copyTree(src, dst string) error {
 // nil (a host-context copy), paths matching .dockerignore are skipped; ctxRoot
 // is the context root so ignore patterns are matched against context-relative
 // paths.
-func copyInto(srcAbs, dstAbs, dstDecl, ctxRoot string, ig *parse.Ignorer) error {
+func copyInto(ctx context.Context, srcAbs, dstAbs, dstDecl, ctxRoot string, ig *parse.Ignorer) error {
 	fi, err := os.Stat(srcAbs)
 	if err != nil {
 		return err
@@ -655,9 +655,9 @@ func copyInto(srcAbs, dstAbs, dstDecl, ctxRoot string, ig *parse.Ignorer) error 
 			return err
 		}
 		if ig != nil {
-			return copyTreeFiltered(srcAbs, dstAbs, ctxRoot, ig)
+			return copyTreeFiltered(ctx, srcAbs, dstAbs, ctxRoot, ig)
 		}
-		return cpA(srcAbs+"/.", dstAbs)
+		return cpA(ctx, srcAbs+"/.", dstAbs)
 	}
 	// File source.
 	target := dstAbs
@@ -669,13 +669,13 @@ func copyInto(srcAbs, dstAbs, dstDecl, ctxRoot string, ig *parse.Ignorer) error 
 	} else if err := os.MkdirAll(filepath.Dir(dstAbs), 0o755); err != nil {
 		return err
 	}
-	return cpA(srcAbs, target)
+	return cpA(ctx, srcAbs, target)
 }
 
 // copyTreeFiltered walks src (a context dir) and copies it to dst, skipping any
 // path the .dockerignore matches (relative to ctxRoot). An ignored directory is
 // pruned (its subtree not walked).
-func copyTreeFiltered(src, dst, ctxRoot string, ig *parse.Ignorer) error {
+func copyTreeFiltered(ctx context.Context, src, dst, ctxRoot string, ig *parse.Ignorer) error {
 	return filepath.WalkDir(src, func(p string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -697,7 +697,7 @@ func copyTreeFiltered(src, dst, ctxRoot string, ig *parse.Ignorer) error {
 			return os.MkdirAll(target, info.Mode().Perm())
 		}
 		// cp -a one file preserves mode/owner/symlink; simplest correct copy.
-		out, e := exec.Command("cp", "-a", p, target).CombinedOutput()
+		out, e := exec.CommandContext(ctx, "cp", "-a", p, target).CombinedOutput()
 		if e != nil {
 			return fmt.Errorf("%w: %s", e, string(out))
 		}

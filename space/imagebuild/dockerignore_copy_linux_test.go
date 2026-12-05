@@ -3,6 +3,7 @@
 package imagebuild
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -33,7 +34,7 @@ func TestCopyInto_RespectsDockerignore(t *testing.T) {
 	ig := parse.ParseDockerignore(".git\nnode_modules\n.env\n")
 
 	dst := t.TempDir()
-	if err := copyInto(ctx, dst, "/", ctx, ig); err != nil {
+	if err := copyInto(context.Background(), ctx, dst, "/", ctx, ig); err != nil {
 		t.Fatalf("copyInto: %v", err)
 	}
 
@@ -65,7 +66,7 @@ func TestDoCopy_ExpandsGlob(t *testing.T) {
 	rootfs := t.TempDir()
 
 	in := parse.Instruction{Args: "package.json pnpm-lock.yaml* .npmrc ./"}
-	if err := doCopy(&parse.Dockerfile{}, nil, 0, rootfs, in, Options{ContextDir: ctx}, "/app"); err != nil {
+	if err := doCopy(context.Background(), &parse.Dockerfile{}, nil, 0, rootfs, in, Options{ContextDir: ctx}, "/app"); err != nil {
 		t.Fatalf("doCopy with glob: %v", err)
 	}
 	// All three land under the WORKDIR-relative dest /app/.

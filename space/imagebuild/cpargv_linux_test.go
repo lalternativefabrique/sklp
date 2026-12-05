@@ -3,6 +3,7 @@
 package imagebuild
 
 import (
+	"context"
 	"slices"
 	"testing"
 )
@@ -11,7 +12,7 @@ func TestCpArgv(t *testing.T) {
 	direct := []string{"cp", "-a", "src/.", "dst"}
 	mapped := []string{"unshare", "--user", "--map-root-user",
 		"--map-users=1:100000:65535", "--map-groups=1:100000:65535",
-		"--fork", "cp", "-a", "src/.", "dst"}
+		"--fork", "--kill-child", "cp", "-a", "src/.", "dst"}
 
 	cases := []struct {
 		name   string
@@ -31,5 +32,14 @@ func TestCpArgv(t *testing.T) {
 				t.Fatalf("cpArgv = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestCpAStopsWithItsBuild(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	dst := t.TempDir()
+	if err := cpA(ctx, t.TempDir()+"/.", dst); err == nil {
+		t.Fatal("a copy started after its build was cancelled ran anyway")
 	}
 }
