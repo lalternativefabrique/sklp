@@ -1,0 +1,194 @@
+//go:build linux
+
+package imagebuild
+
+import (
+	"archive/tar"
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/lalternativefabrique/sklp/internal/integtest"
+	"github.com/lalternativefabrique/sklp/space/runnerbuild"
+)
+
+func startTestHolder(t *testing.T) *stageHolder {
+	t.Helper()
+	integtest.SkipUnlessRootlessBuild(t)
+	if runnerbuild.NestedUserns() {
+		t.Skip("already in a user namespace: the build copies stages there")
+	}
+	h, err := startStageHolder()
+	if err != nil {
+		integtest.Demand(t, err.Error())
+		t.Skipf("stage holder unavailable: %v", err)
+	}
+	t.Cleanup(h.close)
+	return h
+}
+
+// removeInUserns closes the holder, then removes dir as the mapped root:
+// overlay leaves a 000 work/work behind that the host uid cannot delete.
+func removeInUserns(t *testing.T, h *stageHolder, dir string) {
+	t.Helper()
+	t.Cleanup(func() {
+		h.close()
+		out, err := exec.Command("unshare", "--user", "--map-root-user",
+			"--map-users=1:100000:65535", "--map-groups=1:100000:65535",
+			"rm", "-rf", dir).CombinedOutput()
+		if err != nil {
+			t.Errorf("remove %s: %v: %s", dir, err, out)
+		}
+	})
+}
+
+func tarNames(t *testing.T, h *stageHolder, rootfs string) []string {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := tarRootfsInUserns(context.Background(), h, rootfs, &buf); err != nil {
+		t.Fatalf("tar: %v", err)
+	}
+	var names []string
+	tr := tar.NewReader(&buf)
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		names = append(names, strings.TrimSuffix(strings.TrimPrefix(hdr.Name, "./"), "/"))
+	}
+	sort.Strings(names)
+	return names
+}
+
+func TestStageHolder_OverlayLeavesTheBaseUntouched(t *testing.T) {
+	h := startTestHolder(t)
+	work := t.TempDir()
+	removeInUserns(t, h, work)
+	base := filepath.Join(work, "base")
+	if err := os.MkdirAll(filepath.Join(base, "etc"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(base, "etc", "os-release"), []byte("base\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	opts := Options{fs: stageFS{holder: h}}
+	raw := filepath.Join(work, "stage-0")
+	rootfs, lowers, err := opts.materializeStage(context.Background(), raw, base, []string{base})
+	if err != nil {
+		t.Fatalf("materialize: %v", err)
+	}
+	if rootfs != h.view(raw) {
+		t.Fatalf("rootfs = %q, want the holder view of %q", rootfs, raw)
+	}
+	if len(lowers) != 2 || lowers[0] != raw+".upper" || lowers[1] != base {
+		t.Fatalf("lowers = %v", lowers)
+	}
+
+	if err := os.MkdirAll(filepath.Join(rootfs, "app"), 0o755); err != nil {
+		t.Fatalf("host write through the view: %v", err)
+	}
+	if err := opts.fs.cpA(filepath.Join(base, "etc", "os-release"), filepath.Join(rootfs, "app", "copied")); err != nil {
+		t.Fatalf("cp through the holder: %v", err)
+	}
+	if err := h.run(context.Background(), "rm", filepath.Join(rootfs, "etc", "os-release")); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := os.Stat(filepath.Join(base, "etc", "os-release")); err != nil {
+		t.Errorf("a delete in the stage reached the base: %v", err)
+	}
+	if entries, _ := os.ReadDir(raw); len(entries) != 0 {
+		t.Errorf("the host-side mountpoint must stay empty, has %d entries", len(entries))
+	}
+	got := strings.Join(tarNames(t, h, rootfs), " ")
+	if got != " app app/copied etc" {
+		t.Errorf("tar of the stage = %q", got)
+	}
+}
+
+func TestStageHolder_FromStageStacksOnTheParentUpper(t *testing.T) {
+	h := startTestHolder(t)
+	work := t.TempDir()
+	removeInUserns(t, h, work)
+	base := filepath.Join(work, "base")
+	if err := os.MkdirAll(base, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(base, "from-base"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	opts := Options{fs: stageFS{holder: h}}
+
+	parent, parentLowers, err := opts.materializeStage(context.Background(), filepath.Join(work, "stage-0"), base, []string{base})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(parent, "from-parent"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	child, _, err := opts.materializeStage(context.Background(), filepath.Join(work, "stage-1"), parent, parentLowers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(child, "from-child"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := strings.Join(tarNames(t, h, child), " "); got != " from-base from-child from-parent" {
+		t.Errorf("child stage = %q", got)
+	}
+	if got := strings.Join(tarNames(t, h, parent), " "); got != " from-base from-parent" {
+		t.Errorf("a child write reached its parent stage: %q", got)
+	}
+}
+
+func TestStageHolder_CopyRootfsToOutlivesClose(t *testing.T) {
+	h := startTestHolder(t)
+	work := t.TempDir()
+	removeInUserns(t, h, work)
+	base := filepath.Join(work, "base")
+	if err := os.MkdirAll(base, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	opts := Options{fs: stageFS{holder: h}}
+	rootfs, _, err := opts.materializeStage(context.Background(), filepath.Join(work, "stage-0"), base, []string{base})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rootfs, "built"), []byte("ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res := Result{Rootfs: rootfs, holder: h}
+	dst := filepath.Join(work, "plain")
+	if err := res.CopyRootfsTo(dst); err != nil {
+		t.Fatal(err)
+	}
+	res.Close()
+	if b, err := os.ReadFile(filepath.Join(dst, "built")); err != nil || string(b) != "ok" {
+		t.Errorf("copied rootfs after Close: %q, %v", b, err)
+	}
+}
+
+func TestOpenStageHolder_SkipsARunnerThatCannotFollow(t *testing.T) {
+	steps := runnerbuild.UnshareStepRunner{}
+	h, got := openStageHolder(steps, Options{})
+	if h != nil {
+		h.close()
+		t.Fatal("a runner without InNamespaceOf must keep the copy path")
+	}
+	if _, ok := got.(runnerbuild.UnshareStepRunner); !ok {
+		t.Errorf("runner replaced: %T", got)
+	}
+}

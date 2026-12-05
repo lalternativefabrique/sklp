@@ -4,9 +4,10 @@
 // final rootfs, daemonless. It is the runtime half of the application-image
 // builder; the pure parser lives in runner/imagebuild.
 //
-// Each stage is materialised as a rootfs DIRECTORY: PrepareImage extracts the
-// base (or a prior stage's rootfs is copied for `FROM <stage>`), then COPY/RUN
-// instructions mutate it. COPY --from=<stage> is a directory copy between two
+// Each stage is an overlay over its base, the rootfs PrepareImage extracted or
+// a prior stage for `FROM <stage>`, mounted in a holder's namespaces; where no
+// overlay can be mounted the base is copied into a directory instead. COPY/RUN
+// instructions then mutate it. COPY --from=<stage> is a directory copy between two
 // rootfs we own — the cheap multi-stage trick. The final stage's rootfs is the
 // build output (Phase 1); OCI layer/push is layered on top later (Phase 2).
 package imagebuild
@@ -41,6 +42,7 @@ type Options struct {
 	BuildArgs  map[string]string // --build-arg overrides for ARG values
 	Platform   platform.Platform // target os/arch; zero = host
 	CacheDir   string            // persistent host cache root ("" = no build cache)
+	fs         stageFS
 	// Progress, when set, receives one human-readable line per build phase
 	// (pull base, copy rootfs, each RUN/COPY, export) so the long, otherwise
 	// silent steps — the ~1 GB `cp -a` of a base rootfs, the context scan — show
@@ -99,6 +101,8 @@ func standardCacheMounts(cacheDir string) []runnerbuild.CacheMount {
 // Result is a completed build: the final stage's rootfs dir plus the OCI config
 // metadata gathered from ENV/WORKDIR/USER/ENTRYPOINT/CMD/EXPOSE.
 type Result struct {
+	// Rootfs is reachable from the host as a path, but cp, tar and runc must
+	// run through EnterPID when it is set: see stageHolder.
 	Rootfs     string
 	Platform   platform.Platform
 	Env        []string // KEY=value, declaration order
@@ -107,13 +111,53 @@ type Result struct {
 	Entrypoint []string
 	Cmd        []string
 	Exposed    []string // ports as declared
+
+	holder *stageHolder
+}
+
+// EnterPID is the process whose user and mount namespaces hold Rootfs, 0 when
+// Rootfs is a plain directory.
+func (r Result) EnterPID() int {
+	if r.holder == nil {
+		return 0
+	}
+	return r.holder.pid
+}
+
+// Close unmounts the stage overlays; Rootfs is unreadable afterwards.
+func (r Result) Close() { r.holder.close() }
+
+// CopyRootfsTo copies Rootfs into dst, a plain directory that outlives Close.
+func (r Result) CopyRootfsTo(dst string) error {
+	return stageFS{holder: r.holder}.copyTree(r.Rootfs, dst)
 }
 
 // Build runs every stage of df in order and returns the final stage rootfs +
 // config. workDir is a scratch dir (under the cache) where per-stage rootfs are
 // materialised; it is the caller's to clean up. steps executes RUN commands
 // (UnshareStepRunner in production).
+//
+// The caller must Close the Result once it is done reading Rootfs.
 func Build(ctx context.Context, cacheRoot, workDir string, df *parse.Dockerfile, opts Options, steps runnerbuild.StepRunner) (Result, error) {
+	if opts.ContextDir != "" {
+		abs, err := filepath.Abs(opts.ContextDir)
+		if err != nil {
+			return Result{}, err
+		}
+		opts.ContextDir = abs
+	}
+	holder, steps := openStageHolder(steps, opts)
+	opts.fs = stageFS{holder: holder}
+	res, err := build(ctx, cacheRoot, workDir, df, opts, steps)
+	if err != nil {
+		holder.close()
+		return Result{}, err
+	}
+	res.holder = holder
+	return res, nil
+}
+
+func build(ctx context.Context, cacheRoot, workDir string, df *parse.Dockerfile, opts Options, steps runnerbuild.StepRunner) (Result, error) {
 	if err := os.MkdirAll(workDir, 0o755); err != nil {
 		return Result{}, err
 	}
@@ -128,6 +172,7 @@ func Build(ctx context.Context, cacheRoot, workDir string, df *parse.Dockerfile,
 	// stageRootfs[i] is the on-disk rootfs of stage i once built. Needed so a
 	// later COPY --from=<i or name> can read from it.
 	stageRootfs := make([]string, len(df.Stages))
+	stageLowers := make([][]string, len(df.Stages))
 
 	// stageRes[i] is stage i's final Result (config after its instructions ran),
 	// so a FROM <stage> inherits the referenced stage's full config the way Docker
@@ -151,7 +196,7 @@ func Build(ctx context.Context, cacheRoot, workDir string, df *parse.Dockerfile,
 
 	for i := range df.Stages {
 		st := &df.Stages[i]
-		rootfs := filepath.Join(workDir, fmt.Sprintf("stage-%d", i))
+		raw := filepath.Join(workDir, fmt.Sprintf("stage-%d", i))
 		// Expand ${VAR} in the FROM image ref against the global-arg scope
 		// (e.g. FROM golang:${GO_VERSION}). Only image-ref FROMs; a FROM <stage>
 		// names a prior stage and is left untouched.
@@ -164,17 +209,14 @@ func Build(ctx context.Context, cacheRoot, workDir string, df *parse.Dockerfile,
 		}
 		opts.progressf("stage %d/%d: %s", i+1, len(df.Stages), stageLabel)
 
-		// Materialise the stage base: either a prior stage's rootfs (FROM build)
-		// or a pulled image (FROM golang:1.25), capturing the inherited config.
+		var src string
+		var lowers []string
 		if st.BaseStageRef != "" {
-			src, ok := stageRootfsByRef(df, stageRootfs, st.BaseStageRef)
+			j, ok := stageIndexByRef(df, stageRootfs, st.BaseStageRef)
 			if !ok {
 				return Result{}, fmt.Errorf("stage %d: FROM %q references an unbuilt stage", i, st.BaseStageRef)
 			}
-			opts.progressf("  copying stage %q rootfs", st.BaseStageRef)
-			if err := opts.timed("copy stage rootfs", func() error { return copyTree(src, rootfs) }); err != nil {
-				return Result{}, fmt.Errorf("stage %d: copy base stage: %w", i, err)
-			}
+			src, lowers = stageRootfs[j], stageLowers[j]
 			stageCfg[i] = cfgForStageRef(df, stageRes, st.BaseStageRef)
 		} else {
 			opts.progressf("  pulling + extracting base %s", st.BaseImage)
@@ -188,13 +230,14 @@ func Build(ctx context.Context, cacheRoot, workDir string, df *parse.Dockerfile,
 			if err != nil {
 				return Result{}, fmt.Errorf("stage %d: pull base %q: %w", i, st.BaseImage, err)
 			}
-			opts.progressf("  copying base rootfs (this can take a moment for a large base)")
-			if err := opts.timed("copy base rootfs", func() error { return copyTree(baseRootfs, rootfs) }); err != nil {
-				return Result{}, fmt.Errorf("stage %d: copy base image: %w", i, err)
-			}
+			src, lowers = baseRootfs, []string{baseRootfs}
 			stageCfg[i] = cfg
 		}
-		stageRootfs[i] = rootfs
+		rootfs, own, err := opts.materializeStage(ctx, raw, src, lowers)
+		if err != nil {
+			return Result{}, fmt.Errorf("stage %d: base rootfs: %w", i, err)
+		}
+		stageRootfs[i], stageLowers[i] = rootfs, own
 
 		// Seed the stage Result with the base config so a Dockerfile that omits
 		// WORKDIR/USER/ENTRYPOINT/CMD inherits the base's, like `docker build`.
@@ -520,7 +563,7 @@ func doCopy(df *parse.Dockerfile, stageRootfs []string, idx int, rootfs string, 
 			matches = []string{filepath.Join(srcRoot, s)}
 		}
 		for _, srcAbs := range matches {
-			if err := copyInto(srcAbs, dstAbs, dstDecl, srcRoot, ig); err != nil {
+			if err := copyInto(opts.fs, srcAbs, dstAbs, dstDecl, srcRoot, ig); err != nil {
 				return fmt.Errorf("%s -> %s: %w", s, c.Dst, err)
 			}
 		}
@@ -548,16 +591,24 @@ func abbrev(s string) string {
 // stageRootfsByRef resolves a --from / FROM stage reference (name or index) to
 // its built rootfs path.
 func stageRootfsByRef(df *parse.Dockerfile, stageRootfs []string, ref string) (string, bool) {
+	i, ok := stageIndexByRef(df, stageRootfs, ref)
+	if !ok {
+		return "", false
+	}
+	return stageRootfs[i], true
+}
+
+func stageIndexByRef(df *parse.Dockerfile, stageRootfs []string, ref string) (int, bool) {
 	for i := range df.Stages {
 		if df.Stages[i].Name == ref && stageRootfs[i] != "" {
-			return stageRootfs[i], true
+			return i, true
 		}
 	}
 	var idx int
 	if _, err := fmt.Sscanf(ref, "%d", &idx); err == nil && idx >= 0 && idx < len(stageRootfs) && stageRootfs[idx] != "" {
-		return stageRootfs[idx], true
+		return idx, true
 	}
-	return "", false
+	return 0, false
 }
 
 func upsertEnv(env []string, k, v string) []string {
@@ -619,22 +670,13 @@ func cpArgv(nested bool, uid int, args []string) []string {
 	return append(argv, args...)
 }
 
-// copyTree copies a whole rootfs (cp -a, preserves modes/owners/symlinks/devs)
-// inside the mapped-root userns so subuid-owned files copy faithfully.
-func copyTree(src, dst string) error {
-	if err := os.MkdirAll(dst, 0o755); err != nil {
-		return err
-	}
-	return cpA(src+"/.", dst)
-}
-
 // copyInto copies a host/stage path into the destination, creating parent dirs.
 // If dst ends in "/" (or src is a dir), src is copied as a child; otherwise src
 // is copied to the exact dst path (Docker COPY file semantics). When ig is non-
 // nil (a host-context copy), paths matching .dockerignore are skipped; ctxRoot
 // is the context root so ignore patterns are matched against context-relative
 // paths.
-func copyInto(srcAbs, dstAbs, dstDecl, ctxRoot string, ig *parse.Ignorer) error {
+func copyInto(fs stageFS, srcAbs, dstAbs, dstDecl, ctxRoot string, ig *parse.Ignorer) error {
 	fi, err := os.Stat(srcAbs)
 	if err != nil {
 		return err
@@ -657,7 +699,7 @@ func copyInto(srcAbs, dstAbs, dstDecl, ctxRoot string, ig *parse.Ignorer) error 
 		if ig != nil {
 			return copyTreeFiltered(srcAbs, dstAbs, ctxRoot, ig)
 		}
-		return cpA(srcAbs+"/.", dstAbs)
+		return fs.cpA(srcAbs+"/.", dstAbs)
 	}
 	// File source.
 	target := dstAbs
@@ -669,7 +711,7 @@ func copyInto(srcAbs, dstAbs, dstDecl, ctxRoot string, ig *parse.Ignorer) error 
 	} else if err := os.MkdirAll(filepath.Dir(dstAbs), 0o755); err != nil {
 		return err
 	}
-	return cpA(srcAbs, target)
+	return fs.cpA(srcAbs, target)
 }
 
 // copyTreeFiltered walks src (a context dir) and copies it to dst, skipping any

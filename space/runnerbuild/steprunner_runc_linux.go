@@ -58,6 +58,18 @@ type RuncStepRunner struct {
 	// silently running unbounded. Mirrors runtime.Config.RequireLimits — a cap
 	// is a contract, and an unbounded build can OOM the host. Set it in CI.
 	RequireLimits bool
+
+	// EnterPID runs every runc call in that process's user and mount
+	// namespaces, where the build's stage overlays are mounted. The spec then
+	// declares no user namespace: the holder's already carries the mapping.
+	EnterPID int
+}
+
+// InNamespaceOf returns a copy whose runc calls run inside pid's user and
+// mount namespaces.
+func (r RuncStepRunner) InNamespaceOf(pid int) StepRunner {
+	r.EnterPID = pid
+	return r
 }
 
 // WithStage returns a copy configured for one build stage: the base image env
@@ -142,6 +154,13 @@ func (r RuncStepRunner) Exec(ctx context.Context, rootfsDir string, runs []strin
 		os.RemoveAll(bundle)
 	}()
 
+	if r.EnterPID > 0 {
+		runcBin, err = writeEnterShim(bundle, r.EnterPID, runcBin)
+		if err != nil {
+			return fmt.Errorf("runc step runner: %w", err)
+		}
+	}
+
 	// isolatedNet is true when we will attach slirp to a private netns. With no
 	// slirp binary we fall back to the host netns (step-1 behaviour) so egress
 	// still works; the spec omits the network namespace in that case.
@@ -203,7 +222,7 @@ func (r RuncStepRunner) Exec(ctx context.Context, rootfsDir string, runs []strin
 	}
 
 	script := r.buildScript(runs)
-	spec, err := r.buildStepSpec(absRoot, script, isolatedNet, exitDir, selfExe, resolvConf, resources, cgroupsPath)
+	spec, err := r.buildStepSpec(r.inHolder(absRoot), script, isolatedNet, exitDir, selfExe, resolvConf, resources, cgroupsPath)
 	if err != nil {
 		return err
 	}
@@ -387,6 +406,9 @@ func (r RuncStepRunner) checkExit(exitDir string) error {
 // resolv.conf is bound in for DNS; with the isolated netns slirp provides DNS
 // (10.0.2.3) so no resolv.conf bind is needed.
 func (r RuncStepRunner) buildStepSpec(absRoot, script string, isolatedNet bool, exitDir, selfExe, resolvConf string, resources map[string]any, cgroupsPath string) (map[string]any, error) {
+	if r.EnterPID > 0 {
+		return r.buildStepSpecWithMappings(absRoot, script, isolatedNet, exitDir, selfExe, resolvConf, resources, cgroupsPath, nil, nil), nil
+	}
 	uid, gid := os.Getuid(), os.Getgid()
 	uidMappings, gidMappings, err := ociproc.ResolveIDMappings(uid, gid)
 	if err != nil {
@@ -434,7 +456,7 @@ func (r RuncStepRunner) buildStepSpecWithMappings(absRoot, script string, isolat
 		mounts = append(mounts, map[string]any{
 			"destination": m.Target,
 			"type":        "bind",
-			"source":      m.Source,
+			"source":      r.inHolder(m.Source),
 			"options":     []string{"rbind", "rw"},
 		})
 	}
@@ -447,20 +469,24 @@ func (r RuncStepRunner) buildStepSpecWithMappings(absRoot, script string, isolat
 		{"type": "ipc"},
 		{"type": "uts"},
 		{"type": "mount"},
-		{"type": "user"},
+	}
+	if uidMappings != nil {
+		namespaces = append(namespaces, map[string]any{"type": "user"})
 	}
 	if isolatedNet {
 		namespaces = append(namespaces, map[string]any{"type": "network"})
 	}
 	linux := map[string]any{
 		"namespaces":    namespaces,
-		"uidMappings":   uidMappings,
-		"gidMappings":   gidMappings,
 		"maskedPaths":   ociproc.DefaultMaskedPaths(),
 		"readonlyPaths": ociproc.DefaultReadonlyPaths(),
 		// Same allowlist as the run/service path; the build's extra mount/chroot/
 		// keyctl/unshare syscalls (dpkg, apt, layer setup) are already in it.
 		"seccomp": ociproc.DefaultSeccomp(),
+	}
+	if uidMappings != nil {
+		linux["uidMappings"] = uidMappings
+		linux["gidMappings"] = gidMappings
 	}
 	// cgroup limits (step 3): only emitted when delegation let Exec resolve
 	// them, so an unbounded build stays byte-identical to the pre-cgroups spec.
@@ -521,4 +547,35 @@ func (r RuncStepRunner) buildStepSpecWithMappings(absRoot, script string, isolat
 // kills the silent drift; the append documents the one intentional difference.
 func buildStepCaps() []string {
 	return append(ociproc.DefaultCapabilities(), "CAP_NET_ADMIN")
+}
+
+// writeEnterShim writes an executable that runs runcBin inside pid's user and
+// mount namespaces, so the ociproc helpers, which exec a runc binary by path,
+// reach the stage overlay without knowing it exists.
+func writeEnterShim(dir string, pid int, runcBin string) (string, error) {
+	var b strings.Builder
+	b.WriteString("#!/bin/sh\nexec nsenter")
+	for _, a := range ociproc.EnterArgs(pid, true) {
+		b.WriteString(" " + shellSingleQuote(a))
+	}
+	b.WriteString(" -- " + shellSingleQuote(runcBin) + ` "$@"` + "\n")
+	path := filepath.Join(dir, "runc-in-holder")
+	if err := os.WriteFile(path, []byte(b.String()), 0o700); err != nil {
+		return "", fmt.Errorf("write runc shim: %w", err)
+	}
+	return path, nil
+}
+
+// inHolder turns the host's /proc/<EnterPID>/root view of a path back into the
+// path itself, which is what it is inside the holder: runc refuses a root or a
+// bind source that resolves through a symlink.
+func (r RuncStepRunner) inHolder(path string) string {
+	if r.EnterPID <= 0 {
+		return path
+	}
+	prefix := "/proc/" + strconv.Itoa(r.EnterPID) + "/root"
+	if rest, ok := strings.CutPrefix(path, prefix); ok && strings.HasPrefix(rest, "/") {
+		return rest
+	}
+	return path
 }

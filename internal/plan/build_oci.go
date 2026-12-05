@@ -196,6 +196,7 @@ func NativeBuild(ctx context.Context, cfg NativeBuildConfig, stdout, stderr io.W
 		fmt.Fprintf(stderr, "[sklp oci-build] build failed: %v\n", err)
 		return err
 	}
+	defer res.Close()
 
 	layout := filepath.Join(workRoot, "oci")
 	img, err := imagebuild.ExportImage(ctx, res, layout)
@@ -206,7 +207,7 @@ func NativeBuild(ctx context.Context, cfg NativeBuildConfig, stdout, stderr io.W
 	fmt.Fprintf(stdout, "[sklp oci-build] built %s manifest %s\n", imageRef, img.Manifest.Digest)
 
 	if cfg.ScanEnabled {
-		if err := scanBuiltRootfs(ctx, cacheRoot, res.Rootfs, cfg, stdout, stderr); err != nil {
+		if err := scanBuiltRootfs(ctx, cacheRoot, res.Rootfs, res.EnterPID(), cfg, stdout, stderr); err != nil {
 			fmt.Fprintf(stderr, "[sklp oci-build] scan failed — push aborted: %v\n", err)
 			return err
 		}
@@ -217,7 +218,15 @@ func NativeBuild(ctx context.Context, cfg NativeBuildConfig, stdout, stderr io.W
 		if rerr != nil {
 			return rerr
 		}
-		if err := space.InstallLocalImage(runtimeCache, imageRef, img.Manifest.Digest.String(), img.ConfigJSON, res.Rootfs); err != nil {
+		installRootfs := res.Rootfs
+		if res.EnterPID() > 0 {
+			installRootfs = filepath.Join(workRoot, "install-rootfs")
+			if err := res.CopyRootfsTo(installRootfs); err != nil {
+				fmt.Fprintf(stderr, "[sklp oci-build] install locally: %v\n", err)
+				return err
+			}
+		}
+		if err := space.InstallLocalImage(runtimeCache, imageRef, img.Manifest.Digest.String(), img.ConfigJSON, installRootfs); err != nil {
 			fmt.Fprintf(stderr, "[sklp oci-build] install locally: %v\n", err)
 			return err
 		}
@@ -366,7 +375,7 @@ func resolveBuildSecrets(secrets []BuildSecret, secretDir string) (map[string]st
 // via the embedded puller, NOT from the host PATH: a host-resolved binary makes
 // the scan verdict depend on whichever Trivy version the machine happens to
 // carry, so the same commit can pass on one host and fail on another.
-func scanBuiltRootfs(ctx context.Context, cacheRoot, target string, cfg NativeBuildConfig, stdout, stderr io.Writer) error {
+func scanBuiltRootfs(ctx context.Context, cacheRoot, target string, enterPID int, cfg NativeBuildConfig, stdout, stderr io.Writer) error {
 	trivyImg := cfg.TrivyImage
 	if trivyImg == "" {
 		trivyImg = InternalTrivyImage
@@ -388,6 +397,7 @@ func scanBuiltRootfs(ctx context.Context, cacheRoot, target string, cfg NativeBu
 			CacheRoot: cacheRoot,
 			Stdout:    outF,
 			Stderr:    errF,
+			EnterPID:  enterPID,
 			CacheMounts: []runnerbuild.CacheMount{
 				{Source: absTarget, Target: "/scan"},
 			},

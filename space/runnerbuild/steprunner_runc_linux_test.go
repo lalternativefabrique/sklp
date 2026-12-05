@@ -309,3 +309,72 @@ func TestBuildStepSpec_Hardened(t *testing.T) {
 		}
 	}
 }
+
+func TestRuncStepSpec_InHolderDeclaresNoUserNamespace(t *testing.T) {
+	r := RuncStepRunner{CacheRoot: "/cache"}.InNamespaceOf(4242).(RuncStepRunner)
+	spec, err := r.buildStepSpec("/abs/rootfs", "true", true, "/tmp/ctl", "/usr/bin/sklp", "/bundle/resolv.conf", nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ns := nsTypes(t, spec)
+	if ns["user"] {
+		t.Error("a step entered into the holder must not unshare a user namespace of its own")
+	}
+	for _, want := range []string{"mount", "pid", "ipc", "uts", "network"} {
+		if !ns[want] {
+			t.Errorf("missing %q namespace", want)
+		}
+	}
+	linux := specLinux(t, spec)
+	if _, ok := linux["uidMappings"]; ok {
+		t.Error("uidMappings must be absent: the holder's user namespace already maps the ids")
+	}
+}
+
+func TestWriteEnterShim_ExecsRuncThroughNsenter(t *testing.T) {
+	dir := t.TempDir()
+	path, err := writeEnterShim(dir, 4242, "/cache/bin/runc it's")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(b)
+	for _, want := range []string{"#!/bin/sh\nexec nsenter '-t' '4242' '-U' '--mount'", `-- '/cache/bin/runc it'\''s' "$@"`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("shim lacks %q:\n%s", want, got)
+		}
+	}
+	if fi, _ := os.Stat(path); fi.Mode().Perm()&0o100 == 0 {
+		t.Errorf("shim must be executable, mode %v", fi.Mode())
+	}
+}
+
+func TestRuncStepRunner_InHolderUsesThePathTheHolderSees(t *testing.T) {
+	r := RuncStepRunner{CacheRoot: "/cache", EnterPID: 4242, CacheMounts: []CacheMount{
+		{Source: "/proc/4242/root/work/stage-1", Target: "/scan"},
+		{Source: "/home/u/.cache/go", Target: "/root/go"},
+	}}
+	if got := r.inHolder("/proc/4242/root/work/stage-0"); got != "/work/stage-0" {
+		t.Errorf("rootfs = %q", got)
+	}
+	if got := r.inHolder("/proc/42420/root/x"); got != "/proc/42420/root/x" {
+		t.Errorf("another pid's view must stay untouched, got %q", got)
+	}
+	spec, err := r.buildStepSpec("/work/stage-0", "true", false, "/tmp/ctl", "", "", nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sources := map[string]string{}
+	for _, m := range spec["mounts"].([]map[string]any) {
+		sources[m["destination"].(string)], _ = m["source"].(string)
+	}
+	if sources["/scan"] != "/work/stage-1" || sources["/root/go"] != "/home/u/.cache/go" {
+		t.Errorf("bind sources = %v", sources)
+	}
+	if RuncStepRunner.inHolder(RuncStepRunner{}, "/proc/4242/root/x") != "/proc/4242/root/x" {
+		t.Error("without a holder the path is used as given")
+	}
+}
