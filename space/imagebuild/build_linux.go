@@ -157,7 +157,7 @@ func Build(ctx context.Context, cacheRoot, workDir string, df *parse.Dockerfile,
 			res.holder = holder
 			return res, nil
 		}
-		lost := holder.exited()
+		lost := holder.lost(time.Second)
 		holder.close()
 		if !lost || ctx.Err() != nil {
 			return Result{}, err

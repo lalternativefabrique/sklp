@@ -109,6 +109,25 @@ func (h *stageHolder) exited() bool {
 	}
 }
 
+// lost reports whether the holder is gone, waiting up to grace for its exit to
+// be reaped: a killed holder is a zombie for a moment, setns into it already
+// fails with ESRCH while Wait has not returned yet.
+func (h *stageHolder) lost(grace time.Duration) bool {
+	select {
+	case <-h.done:
+		return true
+	case <-time.After(grace):
+	}
+	stat, err := os.ReadFile("/proc/" + strconv.Itoa(h.pid) + "/stat")
+	if err != nil {
+		return true
+	}
+	if i := strings.LastIndexByte(string(stat), ')'); i >= 0 && i+2 < len(stat) {
+		return stat[i+2] == 'Z' || stat[i+2] == 'X'
+	}
+	return false
+}
+
 // mountOverlay mounts lowers (topmost first) under upper at merged.
 func (h *stageHolder) mountOverlay(ctx context.Context, lowers []string, upper, work, merged string) error {
 	for _, d := range []string{upper, work, merged} {
