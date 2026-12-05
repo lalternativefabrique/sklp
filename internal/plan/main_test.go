@@ -1,6 +1,7 @@
 package plan
 
 import (
+	"github.com/lalternativefabrique/sklp/space/imagebuild"
 	"os"
 	"testing"
 )
@@ -11,6 +12,7 @@ import (
 // re-exec'd child would re-enter the test runner and hang in cmd.Wait().
 func TestMain(m *testing.M) {
 	MaybeRunSandboxShim()
+	imagebuild.MaybeRunLinkScan()
 	// Isolate XDG_CACHE_HOME so pipeline/CI tests never write run logs or caches
 	// into the developer's real ~/.cache (see pipeline.CentralLogDir).
 	tmp, err := os.MkdirTemp("", "sklp-plan-cache-")

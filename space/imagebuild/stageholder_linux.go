@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -108,6 +109,25 @@ func (h *stageHolder) exited() bool {
 	}
 }
 
+// lost reports whether the holder is gone, waiting up to grace for its exit to
+// be reaped: a killed holder is a zombie for a moment, setns into it already
+// fails with ESRCH while Wait has not returned yet.
+func (h *stageHolder) lost(grace time.Duration) bool {
+	select {
+	case <-h.done:
+		return true
+	case <-time.After(grace):
+	}
+	stat, err := os.ReadFile("/proc/" + strconv.Itoa(h.pid) + "/stat")
+	if err != nil {
+		return true
+	}
+	if i := strings.LastIndexByte(string(stat), ')'); i >= 0 && i+2 < len(stat) {
+		return stat[i+2] == 'Z' || stat[i+2] == 'X'
+	}
+	return false
+}
+
 // mountOverlay mounts lowers (topmost first) under upper at merged.
 func (h *stageHolder) mountOverlay(ctx context.Context, lowers []string, upper, work, merged string) error {
 	for _, d := range []string{upper, work, merged} {
@@ -115,18 +135,63 @@ func (h *stageHolder) mountOverlay(ctx context.Context, lowers []string, upper, 
 			return err
 		}
 	}
-	opts := fmt.Sprintf("lowerdir=%s,upperdir=%s,workdir=%s", strings.Join(lowers, ":"), upper, work)
+	opts, err := shortOverlayOpts(lowers, upper, work, merged)
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(merged)
+	mount := func(o string) error {
+		return h.run(ctx, "sh", "-c", `cd "$1" && shift && exec "$@"`, "sh", dir,
+			"mount", "-t", "overlay", "overlay", "-o", o, filepath.Base(merged))
+	}
 	// Inside a user namespace overlay cannot write its trusted.* xattrs and
 	// degrades until dpkg fails with EXDEV/ESTALE; userxattr (5.11+) keeps
 	// opaque directories and whiteouts working, as rootless containerd does.
-	err := h.run(ctx, "mount", "-t", "overlay", "overlay", "-o", opts+",userxattr", merged)
+	err = mount(opts + ",userxattr")
 	if err == nil {
 		return nil
 	}
-	if plainErr := h.run(ctx, "mount", "-t", "overlay", "overlay", "-o", opts, merged); plainErr != nil {
+	if plainErr := mount(opts); plainErr != nil {
 		return err
 	}
 	return nil
+}
+
+// shortOverlayOpts names every layer relative to merged's directory, through a
+// short symlink beside it when the layer lives elsewhere. libmount's fd-based
+// mount hands each option to fsconfig(2), which refuses values over 255 bytes,
+// so absolute paths broke every stage with three layers or more.
+func shortOverlayOpts(lowers []string, upper, work, merged string) (string, error) {
+	dir := filepath.Dir(merged)
+	name := filepath.Base(merged)
+	short := func(p, link string) (string, error) {
+		if filepath.Dir(p) == dir {
+			return filepath.Base(p), nil
+		}
+		at := filepath.Join(dir, link)
+		_ = os.Remove(at)
+		if err := os.Symlink(p, at); err != nil {
+			return "", err
+		}
+		return link, nil
+	}
+	rel := make([]string, len(lowers))
+	for i, l := range lowers {
+		r, err := short(l, fmt.Sprintf("%s.l%d", name, i))
+		if err != nil {
+			return "", err
+		}
+		rel[i] = r
+	}
+	u, err := short(upper, name+".u")
+	if err != nil {
+		return "", err
+	}
+	w, err := short(work, name+".w")
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("lowerdir=%s,upperdir=%s,workdir=%s", strings.Join(rel, ":"), u, w), nil
 }
 
 // close kills the holder and waits for it; its mount namespace, and every
@@ -171,6 +236,19 @@ func (f stageFS) cpA(args ...string) error {
 		return cpA(args...)
 	}
 	return f.holder.run(context.Background(), append([]string{"cp", "-a"}, args...)...)
+}
+
+// run executes argv against stage rootfs as the build's mapped root.
+func (f stageFS) run(argv ...string) error {
+	if f.holder != nil {
+		return f.holder.run(context.Background(), argv...)
+	}
+	full := usernsArgv(runnerbuild.NestedUserns(), os.Getuid(), argv)
+	out, err := exec.Command(full[0], full[1:]...).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%s: %w: %s", argv[0], err, strings.TrimSpace(string(out)))
+	}
+	return nil
 }
 
 // copyTree copies a whole rootfs, owners and device nodes included.

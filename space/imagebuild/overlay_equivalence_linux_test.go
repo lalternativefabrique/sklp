@@ -28,7 +28,7 @@ import (
 )
 
 const edgeDockerfile = `ARG ALPINE=3.20
-FROM alpine:${ALPINE} AS a
+FROM public.ecr.aws/docker/library/alpine:${ALPINE} AS a
 RUN echo stage-a > /from-stage
 FROM a AS b
 RUN echo stage-b > /from-stage
@@ -49,6 +49,9 @@ RUN cd /data && echo a > hard-a && ln hard-a hard-b && ln -s hard-a link \
 RUN echo "$COMBO" > /data/env
 COPY . /ctx/
 COPY --chown=1234:1234 script.sh /ctx/owned.sh
+COPY --chown=daemon script.sh /ctx/named.sh
+COPY --chown=1234:1234 --chmod=0750 sub /ctx/subdir
+COPY --chmod=0600 script.sh /ctx/mode.sh
 WORKDIR /srv/deep/work/dir
 USER 1234:1234
 `
@@ -81,7 +84,7 @@ func TestBuild_OverlayMatchesCopy(t *testing.T) {
 	}
 	slirp, err := embed.ExtractSlirp(cache)
 	if err != nil {
-		t.Skipf("slirp4netns unavailable: %v", err)
+		t.Fatalf("slirp4netns unavailable (run `go generate ./space/embed/`): %v", err)
 	}
 	runner := runnerbuild.RuncStepRunner{CacheRoot: cache, SlirpBin: slirp, Stdout: os.Stderr, Stderr: os.Stderr}
 
@@ -147,7 +150,7 @@ func TestBuild_LostHolderRebuildsWithCopies(t *testing.T) {
 	if runnerbuild.NestedUserns() {
 		t.Skip("nested in a user namespace: no holder to lose")
 	}
-	df, err := parse.Parse("FROM alpine:3.20 AS a\nRUN echo a > /a\nFROM a\nRUN echo b > /b\nCOPY --from=a /a /copied-a\n")
+	df, err := parse.Parse("FROM public.ecr.aws/docker/library/alpine:3.20 AS a\nRUN echo a > /a\nFROM a\nRUN echo b > /b\nCOPY --from=a /a /copied-a\n")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +161,7 @@ func TestBuild_LostHolderRebuildsWithCopies(t *testing.T) {
 	}
 	slirp, err := embed.ExtractSlirp(cache)
 	if err != nil {
-		t.Skipf("slirp4netns unavailable: %v", err)
+		t.Fatalf("slirp4netns unavailable (run `go generate ./space/embed/`): %v", err)
 	}
 	killed := false
 	runner := holderKillingRunner{RuncStepRunner: runnerbuild.RuncStepRunner{CacheRoot: cache, SlirpBin: slirp, Stdout: os.Stderr, Stderr: os.Stderr}, killed: &killed}
@@ -194,8 +197,12 @@ func writeEdgeContext(t *testing.T) string {
 		"secret.txt":    "must-not-ship\n",
 		"junk.tmp":      "x\n",
 		"script.sh":     "#!/bin/sh\necho bind-ok\n",
+		"sub/inner.txt": "inner\n",
 	}
 	for name, body := range files {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -209,13 +216,17 @@ func buildAndExport(t *testing.T, cache string, df *parse.Dockerfile, ctxDir str
 	defer cancel()
 	work := filepath.Join(cache, "work", fmt.Sprintf("equiv-%v-%d", wantOverlay, time.Now().UnixNano()))
 	t.Cleanup(func() { removeBuildDir(t, work) })
-	res, err := Build(ctx, cache, filepath.Join(work, "stages"), df, Options{ContextDir: ctxDir, CacheDir: filepath.Join(work, "runcache")}, steps)
+	var progress strings.Builder
+	res, err := Build(ctx, cache, filepath.Join(work, "stages"), df, Options{ContextDir: ctxDir, CacheDir: filepath.Join(work, "runcache"), Progress: io.MultiWriter(os.Stderr, &progress)}, steps)
 	if err != nil {
 		t.Fatalf("build (overlay=%v): %v", wantOverlay, err)
 	}
 	defer res.Close()
 	if got := res.EnterPID() > 0; got != wantOverlay {
 		t.Fatalf("build used overlay=%v, want %v", got, wantOverlay)
+	}
+	if wantOverlay && strings.Contains(progress.String(), "overlay mount failed") {
+		t.Fatalf("a stage fell back to copying its rootfs:\n%s", progress.String())
 	}
 	img, err := ExportImage(ctx, res, filepath.Join(work, "oci"))
 	if err != nil {
@@ -362,6 +373,12 @@ func assertEdgeLayer(t *testing.T, l map[string]layerEntry) {
 	check("ARG before FROM reaches ENV", l["/data/env"].Sum == sha("pre-3.20-post\n"))
 	check(".dockerignore excludes secret.txt", !has("/ctx/secret.txt"))
 	check(".dockerignore excludes *.tmp", !has("/ctx/junk.tmp"))
+	check("file capability (security.capability xattr)", strings.Contains(l["/data/capbin"].Xattrs, "security.capability="))
+	check("COPY --chown=uid:gid", l["/ctx/owned.sh"].UID == 1234 && l["/ctx/owned.sh"].GID == 1234)
+	check("COPY --chown=<name> resolves in the stage and reuses the uid as gid", l["/ctx/named.sh"].UID == 2 && l["/ctx/named.sh"].GID == 2)
+	check("COPY --chown on a created dir and its files", l["/ctx/subdir"].UID == 1234 && l["/ctx/subdir/inner.txt"].UID == 1234)
+	check("COPY --chmod on a dir copy", l["/ctx/subdir/inner.txt"].Mode&0o777 == 0o750 && l["/ctx/subdir"].Mode&0o777 == 0o750)
+	check("COPY --chmod on a file", l["/ctx/mode.sh"].Mode&0o777 == 0o600 && l["/ctx/mode.sh"].UID == 0)
 	check("WORKDIR is created", l["/srv/deep/work/dir"].Type == tar.TypeDir)
 }
 

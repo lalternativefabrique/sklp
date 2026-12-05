@@ -54,7 +54,7 @@ func ExportImage(ctx context.Context, res Result, layoutDir string) (Image, erro
 	// 1. Layer: tar the whole final rootfs, gzip it, capturing BOTH the
 	//    compressed digest (the layer blob name) and the uncompressed digest
 	//    (the diff_id the config references).
-	layerDesc, diffID, err := writeLayerBlob(ctx, res.holder, res.Rootfs, blobs)
+	layerDesc, diffID, err := writeLayerBlob(ctx, res, blobs)
 	if err != nil {
 		return Image{}, fmt.Errorf("write layer: %w", err)
 	}
@@ -113,6 +113,35 @@ func ExportImage(ctx context.Context, res Result, layoutDir string) (Image, erro
 	}, nil
 }
 
+func tarLayer(ctx context.Context, res Result, dst io.Writer) error {
+	if res.holder == nil || len(res.layers) < 2 {
+		return tarRootfsInUserns(ctx, res.holder, res.Rootfs, dst)
+	}
+	groups, err := res.holder.linkGroups(ctx, res.merged, res.layers)
+	if err != nil {
+		return err
+	}
+	if !needsRelink(groups) {
+		return tarRootfsInUserns(ctx, res.holder, res.Rootfs, dst)
+	}
+	pr, pw := io.Pipe()
+	done := make(chan error, 1)
+	go func() {
+		err := relinkTar(pr, dst, groups)
+		if err == nil {
+			_, err = io.Copy(io.Discard, pr)
+		}
+		pr.CloseWithError(err)
+		done <- err
+	}()
+	err = tarRootfsInUserns(ctx, res.holder, res.Rootfs, pw)
+	pw.CloseWithError(err)
+	if rerr := <-done; rerr != nil {
+		return fmt.Errorf("relink hardlinks: %w", rerr)
+	}
+	return err
+}
+
 // writeLayerBlob tars the rootfs, gzips it into the blob store, and returns the
 // layer descriptor (compressed digest+size, mediatype) plus the uncompressed
 // (diff_id) digest the config needs. It streams through a temp file so the
@@ -121,7 +150,7 @@ func ExportImage(ctx context.Context, res Result, layoutDir string) (Image, erro
 // The tar runs inside a user namespace with the same uid mapping the RUN steps
 // used, so files chowned to mapped subuid ranges (e.g. apt cache dirs written
 // as container-root) are readable.
-func writeLayerBlob(ctx context.Context, holder *stageHolder, rootfs, blobs string) (ocispec.Descriptor, digest.Digest, error) {
+func writeLayerBlob(ctx context.Context, res Result, blobs string) (ocispec.Descriptor, digest.Digest, error) {
 	tmp, err := os.CreateTemp(blobs, "layer-*.tmp")
 	if err != nil {
 		return ocispec.Descriptor{}, "", err
@@ -136,7 +165,7 @@ func writeLayerBlob(ctx context.Context, holder *stageHolder, rootfs, blobs stri
 	diffDigester := sha256.New()
 	tarDest := io.MultiWriter(gzw, diffDigester)
 
-	if err := tarRootfsInUserns(ctx, holder, rootfs, tarDest); err != nil {
+	if err := tarLayer(ctx, res, tarDest); err != nil {
 		tmp.Close()
 		return ocispec.Descriptor{}, "", fmt.Errorf("tar rootfs: %w", err)
 	}
@@ -184,17 +213,17 @@ func writeLayerBlob(ctx context.Context, holder *stageHolder, rootfs, blobs stri
 func tarRootfsInUserns(ctx context.Context, holder *stageHolder, rootfs string, dst io.Writer) error {
 	var cmd *exec.Cmd
 	if holder != nil {
-		cmd = holder.command(ctx, "tar", "-c", "--numeric-owner", "-C", rootfs, ".")
+		cmd = holder.command(ctx, "tar", "-c", "--numeric-owner", "--xattrs", "--xattrs-include=security.capability", "-C", rootfs, ".")
 	} else if runnerbuild.NestedUserns() {
 		// Already root against the build's mapping (a Space CI runner): a nested
 		// child uid_map may only name uids the parent maps, and unshare --user
 		// there is refused outright, even for --map-root-user's identity map.
-		cmd = exec.CommandContext(ctx, "tar", "-c", "--numeric-owner", "-C", rootfs, ".")
+		cmd = exec.CommandContext(ctx, "tar", "-c", "--numeric-owner", "--xattrs", "--xattrs-include=security.capability", "-C", rootfs, ".")
 	} else {
 		args := []string{"--user", "--map-root-user",
 			"--map-users=1:100000:65535", "--map-groups=1:100000:65535",
 			"--mount", "--pid", "--fork",
-			"tar", "-c", "--numeric-owner", "-C", rootfs, "."}
+			"tar", "-c", "--numeric-owner", "--xattrs", "--xattrs-include=security.capability", "-C", rootfs, "."}
 		cmd = exec.CommandContext(ctx, "unshare", args...)
 	}
 	cmd.Stdout = dst
