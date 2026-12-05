@@ -53,7 +53,7 @@ func TestRuncStepRunner_E2E_GoModCacheIsMounted(t *testing.T) {
 
 	// `go mod download` on a real module: the smallest RUN that exercises
 	// GOMODCACHE end-to-end against the same base the publish path uses.
-	df, err := parse.Parse(`FROM golang:1.25.12
+	df, err := parse.Parse(`FROM public.ecr.aws/docker/library/golang:1.25.12
 RUN mkdir -p /src && cd /src && go mod init probe && go get github.com/pkg/errors@v0.9.1
 `)
 	if err != nil {

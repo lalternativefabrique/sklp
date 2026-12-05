@@ -20,7 +20,7 @@ import (
 func TestUnshareStepRunner_E2E_NestedAptInstalls(t *testing.T) {
 	skipUnlessRuncE2E(t)
 
-	df, err := parse.Parse(`FROM debian:trixie-slim
+	df, err := parse.Parse(`FROM public.ecr.aws/docker/library/debian:trixie-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
 `)
 	if err != nil {

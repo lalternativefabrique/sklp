@@ -14,11 +14,14 @@ package imagebuild
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -51,6 +54,9 @@ type Options struct {
 	Progress io.Writer
 
 	ignorer *parse.Ignorer // loaded from ContextDir/.dockerignore at build start
+
+	cacheRoot  string
+	mountCache string
 }
 
 // progressf writes one progress line (no-op when Progress is nil).
@@ -112,6 +118,8 @@ type Result struct {
 	Entrypoint []string
 	Cmd        []string
 	Exposed    []string // ports as declared
+	Labels     map[string]string
+	Health     *parse.Healthcheck
 
 	holder *stageHolder
 	merged string
@@ -158,9 +166,10 @@ func Build(ctx context.Context, cacheRoot, workDir string, df *parse.Dockerfile,
 			return res, nil
 		}
 		lost := holder.lost(time.Second)
+		state := holder.state()
 		holder.close()
 		if !lost || ctx.Err() != nil {
-			return Result{}, err
+			return Result{}, fmt.Errorf("%w (stage holder %d: %s)", err, holder.pid, state)
 		}
 		opts.progressf("overlay holder lost (%s), rebuilding with copied stages", holder.cmd.ProcessState)
 		workDir = filepath.Join(workDir, "copied")
@@ -200,6 +209,11 @@ func build(ctx context.Context, cacheRoot, workDir string, df *parse.Dockerfile,
 	if opts.Platform.IsZero() {
 		opts.Platform = platform.Host()
 	}
+	opts.cacheRoot = cacheRoot
+	opts.mountCache = filepath.Join(cacheRoot, "run-mounts")
+	if opts.CacheDir != "" {
+		opts.mountCache = filepath.Join(opts.CacheDir, "mounts")
+	}
 	opts.BuildArgs = withPlatformArgs(opts.BuildArgs, opts.Platform)
 
 	// Global ARGs (pre-FROM) form the build-arg scope visible to FROM lines and,
@@ -230,6 +244,13 @@ func build(ctx context.Context, cacheRoot, workDir string, df *parse.Dockerfile,
 			}
 			src, lowers = stageRootfs[j], stageLowers[j]
 			stageCfg[i] = cfgForStageRef(df, stageRes, st.BaseStageRef)
+		} else if strings.EqualFold(st.BaseImage, "scratch") {
+			empty := filepath.Join(workDir, fmt.Sprintf("scratch-%d", i))
+			if err := os.MkdirAll(empty, 0o755); err != nil {
+				return Result{}, err
+			}
+			src, lowers = empty, []string{empty}
+			stageCfg[i] = space.BaseConfig{}
 		} else {
 			opts.progressf("  pulling + extracting base %s", st.BaseImage)
 			var baseRootfs string
@@ -255,6 +276,10 @@ func build(ctx context.Context, cacheRoot, workDir string, df *parse.Dockerfile,
 		// WORKDIR/USER/ENTRYPOINT/CMD inherits the base's, like `docker build`.
 		// Instructions in runStage override these per Docker semantics.
 		res := seedResult(rootfs, stageCfg[i])
+		if st.BaseStageRef != "" {
+			j, _ := stageIndexByRef(df, stageRootfs, st.BaseStageRef)
+			res.Health = stageRes[j].Health
+		}
 		res.Platform = opts.Platform
 		if err := runStage(ctx, df, stageRootfs, i, rootfs, opts, steps, stageCfg[i].Env, globalArgs, &res); err != nil {
 			return Result{}, err
@@ -284,6 +309,7 @@ func cfgForStageRef(df *parse.Dockerfile, stageRes []Result, ref string) space.B
 				User:       r.User,
 				Entrypoint: r.Entrypoint,
 				Cmd:        r.Cmd,
+				Labels:     r.Labels,
 			}
 		}
 	}
@@ -297,8 +323,13 @@ func cfgForStageRef(df *parse.Dockerfile, stageRes []Result, ref string) space.B
 func seedResult(rootfs string, base space.BaseConfig) Result {
 	env := make([]string, len(base.Env))
 	copy(env, base.Env)
+	labels := map[string]string{}
+	for k, v := range base.Labels {
+		labels[k] = v
+	}
 	return Result{
 		Rootfs:     rootfs,
+		Labels:     labels,
 		Env:        env,
 		Workdir:    base.WorkingDir,
 		User:       base.User,
@@ -409,8 +440,8 @@ func runStage(ctx context.Context, df *parse.Dockerfile, stageRootfs []string, i
 	// `pnpm run build`. WithStage exports imageEnv before every RUN, identically
 	// across all runner impls. Re-staged per flush since res.Env grows as ENV
 	// instructions are processed.
-	stageRunner := func() runnerbuild.StepRunner {
-		return steps.WithStage(mergeEnv(baseEnv, res.Env), standardCacheMounts(opts.CacheDir))
+	stageRunner := func(extra ...runnerbuild.CacheMount) runnerbuild.StepRunner {
+		return steps.WithStage(mergeEnv(baseEnv, res.Env), withMounts(standardCacheMounts(opts.CacheDir), extra))
 	}
 
 	flushRuns := func() error {
@@ -461,18 +492,23 @@ func runStage(ctx context.Context, df *parse.Dockerfile, stageRootfs []string, i
 			if err != nil {
 				return fmt.Errorf("stage %d line %d: %w", idx, in.Line, err)
 			}
-			// A RUN with secret mounts must run on its own with the secret bound,
-			// so flush any batched runs first, then run it isolated.
-			if len(r.Secrets) > 0 {
+			if len(r.Secrets) > 0 || len(r.Caches) > 0 {
 				if err := flushRuns(); err != nil {
 					return fmt.Errorf("stage %d: run: %w", idx, err)
 				}
-				opts.progressf("  RUN (secret) %s", abbrev(r.Cmd))
+				mounts, err := runCacheMounts(opts.mountCache, r.Caches)
+				if err != nil {
+					return fmt.Errorf("stage %d line %d: %w", idx, in.Line, err)
+				}
+				opts.progressf("  RUN (mounts) %s", abbrev(r.Cmd))
 				r.Cmd = withCd(r.Cmd)
-				if err := opts.timed("RUN (secret)", func() error {
-					return runWithSecrets(ctx, rootfs, r, opts, stageRunner())
+				if err := opts.timed("RUN (mounts)", func() error {
+					if len(r.Secrets) == 0 {
+						return stageRunner(mounts...).Exec(ctx, rootfs, []string{r.Cmd})
+					}
+					return runWithSecrets(ctx, rootfs, r, opts, stageRunner(mounts...))
 				}); err != nil {
-					return fmt.Errorf("stage %d line %d: run(secret): %w", idx, in.Line, err)
+					return fmt.Errorf("stage %d line %d: run: %w", idx, in.Line, err)
 				}
 				continue
 			}
@@ -485,7 +521,7 @@ func runStage(ctx context.Context, df *parse.Dockerfile, stageRootfs []string, i
 			}
 			opts.progressf("  COPY %s", abbrev(in.Args))
 			if err := opts.timed("COPY", func() error {
-				return doCopy(df, stageRootfs, idx, rootfs, in, opts, curWorkdir)
+				return doCopy(ctx, df, stageRootfs, idx, rootfs, in, opts, curWorkdir)
 			}); err != nil {
 				return fmt.Errorf("stage %d line %d: copy: %w", idx, in.Line, err)
 			}
@@ -532,6 +568,16 @@ func runStage(ctx context.Context, df *parse.Dockerfile, stageRootfs []string, i
 			res.Cmd = parse.ParseExec(in.Args)
 		case parse.OpExpose:
 			res.Exposed = append(res.Exposed, strings.Fields(in.Args)...)
+		case parse.OpLabel:
+			for _, l := range parse.ParseEnv(in.Args) {
+				res.Labels[l.Key] = l.Value
+			}
+		case parse.OpHealth:
+			h, err := parse.ParseHealthcheck(in.Args)
+			if err != nil {
+				return fmt.Errorf("stage %d line %d: %w", idx, in.Line, err)
+			}
+			res.Health = h
 		}
 	}
 	return flushRuns()
@@ -539,7 +585,7 @@ func runStage(ctx context.Context, df *parse.Dockerfile, stageRootfs []string, i
 
 // doCopy executes a COPY instruction: from a prior stage rootfs (--from) or the
 // host build context, into the current rootfs.
-func doCopy(df *parse.Dockerfile, stageRootfs []string, idx int, rootfs string, in parse.Instruction, opts Options, curWorkdir string) error {
+func doCopy(ctx context.Context, df *parse.Dockerfile, stageRootfs []string, idx int, rootfs string, in parse.Instruction, opts Options, curWorkdir string) error {
 	c, err := parse.ParseCopy(in.Args)
 	if err != nil {
 		return err
@@ -548,8 +594,17 @@ func doCopy(df *parse.Dockerfile, stageRootfs []string, idx int, rootfs string, 
 	var ig *parse.Ignorer // applied ONLY to host-context copies, never COPY --from
 	if c.From != "" {
 		src, ok := stageRootfsByRef(df, stageRootfs, c.From)
-		if !ok {
+		switch {
+		case ok:
+		case namesStage(df, c.From):
 			return fmt.Errorf("COPY --from=%q: stage not built", c.From)
+		default:
+			opts.progressf("  pulling %s for COPY --from", c.From)
+			var err error
+			src, _, err = space.PrepareImageWithConfigFor(ctx, opts.cacheRoot, c.From, opts.Platform.Arch)
+			if err != nil {
+				return fmt.Errorf("COPY --from=%q: pull image: %w", c.From, err)
+			}
 		}
 		srcRoot = src
 	} else {
@@ -870,4 +925,46 @@ func contextRel(ctxRoot, p string) (string, bool) {
 		return "", false
 	}
 	return filepath.ToSlash(rel), true
+}
+
+// namesStage reports whether ref is a stage of df, built or not: Docker reads
+// any other --from value as an image reference.
+func namesStage(df *parse.Dockerfile, ref string) bool {
+	for i, st := range df.Stages {
+		if st.Name == ref || strconv.Itoa(i) == ref {
+			return true
+		}
+	}
+	return false
+}
+
+func withMounts(base, extra []runnerbuild.CacheMount) []runnerbuild.CacheMount {
+	if len(extra) == 0 {
+		return base
+	}
+	out := append([]runnerbuild.CacheMount{}, extra...)
+	for _, m := range base {
+		if !slices.ContainsFunc(extra, func(e runnerbuild.CacheMount) bool { return e.Target == m.Target }) {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// runCacheMounts maps RUN --mount=type=cache requests to persistent host dirs,
+// one per cache id, shared by every build on this machine as BuildKit's are.
+func runCacheMounts(root string, caches []parse.CacheMount) ([]runnerbuild.CacheMount, error) {
+	var out []runnerbuild.CacheMount
+	for _, c := range caches {
+		if !strings.HasPrefix(c.Target, "/") {
+			return nil, fmt.Errorf("RUN --mount=type=cache: target %q must be absolute", c.Target)
+		}
+		sum := sha256.Sum256([]byte(c.ID))
+		src := filepath.Join(root, hex.EncodeToString(sum[:8]))
+		if err := os.MkdirAll(src, 0o755); err != nil {
+			return nil, err
+		}
+		out = append(out, runnerbuild.CacheMount{Source: src, Target: filepath.Clean(c.Target)})
+	}
+	return out, nil
 }

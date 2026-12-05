@@ -44,7 +44,7 @@ func TestRuncStepRunner_E2E_BunCacheIsMounted(t *testing.T) {
 	}
 	t.Cleanup(func() { subidRemoveAllForTest(buildCache) })
 
-	df, err := parse.Parse(`FROM alpine:3.20
+	df, err := parse.Parse(`FROM public.ecr.aws/docker/library/alpine:3.20
 RUN apk add --no-cache bash curl unzip libstdc++ && curl -fsSL https://bun.sh/install | bash
 RUN mkdir -p /src && cd /src && /root/.bun/bin/bun init -y >/dev/null 2>&1 && /root/.bun/bin/bun add is-odd@3.0.1
 `)

@@ -106,11 +106,9 @@ func TestParse_RunSecret(t *testing.T) {
 	}
 }
 
-// TestParse_RejectsUnsupported: ADD / HEALTHCHECK must fail loudly.
 func TestParse_RejectsUnsupported(t *testing.T) {
 	for _, df := range []string{
 		"FROM alpine\nADD http://x/y /y\n",
-		"FROM alpine\nHEALTHCHECK CMD true\n",
 		"FROM alpine\nVOLUME /data\n",
 	} {
 		if _, err := Parse(df); err == nil {

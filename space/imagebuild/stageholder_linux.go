@@ -109,6 +109,23 @@ func (h *stageHolder) exited() bool {
 	}
 }
 
+// state describes the holder for an error: its exit, or its /proc status.
+func (h *stageHolder) state() string {
+	if h.exited() {
+		return "exited: " + h.cmd.ProcessState.String()
+	}
+	stat, err := os.ReadFile("/proc/" + strconv.Itoa(h.pid) + "/stat")
+	if err != nil {
+		return "not reaped, /proc: " + err.Error()
+	}
+	f := strings.Fields(string(stat))
+	if len(f) > 3 {
+		comm, _ := os.ReadFile("/proc/" + strconv.Itoa(h.pid) + "/comm")
+		return fmt.Sprintf("alive, state %s, ppid %s, comm %s", f[2], f[3], strings.TrimSpace(string(comm)))
+	}
+	return "alive"
+}
+
 // lost reports whether the holder is gone, waiting up to grace for its exit to
 // be reaped: a killed holder is a zombie for a moment, setns into it already
 // fails with ESRCH while Wait has not returned yet.

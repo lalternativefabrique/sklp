@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	parse "github.com/lalternativefabrique/sklp/pipeline/imagebuild"
 	"github.com/lalternativefabrique/sklp/space/platform"
 	"github.com/lalternativefabrique/sklp/space/runnerbuild"
 	digest "github.com/opencontainers/go-digest"
@@ -263,7 +264,19 @@ func buildCreatedTime() time.Time {
 
 // buildImageConfig assembles the OCI image config from the build result + the
 // single layer's diff_id.
-func buildImageConfig(res Result, target platform.Platform, diffID digest.Digest) ocispec.Image {
+// imageWithHealth is the OCI config plus Docker's Healthcheck, which the OCI
+// image spec does not define but Docker and Podman read from config.
+type imageWithHealth struct {
+	ocispec.Image
+	Config configWithHealth `json:"config,omitempty"`
+}
+
+type configWithHealth struct {
+	ocispec.ImageConfig
+	Healthcheck *parse.Healthcheck `json:"Healthcheck,omitempty"`
+}
+
+func buildImageConfig(res Result, target platform.Platform, diffID digest.Digest) imageWithHealth {
 	exposed := map[string]struct{}{}
 	for _, p := range res.Exposed {
 		exposed[p+"/tcp"] = struct{}{}
@@ -277,6 +290,7 @@ func buildImageConfig(res Result, target platform.Platform, diffID digest.Digest
 			WorkingDir:   res.Workdir,
 			User:         res.User,
 			ExposedPorts: exposed,
+			Labels:       labelsOrNil(res.Labels),
 		},
 		RootFS: ocispec.RootFS{
 			Type:    "layers",
@@ -285,5 +299,12 @@ func buildImageConfig(res Result, target platform.Platform, diffID digest.Digest
 	}
 	created := buildCreatedTime()
 	img.Created = &created
-	return img
+	return imageWithHealth{Image: img, Config: configWithHealth{ImageConfig: img.Config, Healthcheck: res.Health}}
+}
+
+func labelsOrNil(l map[string]string) map[string]string {
+	if len(l) == 0 {
+		return nil
+	}
+	return l
 }

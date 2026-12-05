@@ -60,7 +60,7 @@ func TestRuncStepRunner_E2E(t *testing.T) {
 	work := t.TempDir()
 	t.Cleanup(func() { removeBuildDir(t, work) })
 
-	df, err := parse.Parse("FROM alpine:3.20\nRUN echo built-by-runc > /marker.txt && id -u > /uid.txt\n")
+	df, err := parse.Parse("FROM public.ecr.aws/docker/library/alpine:3.20\nRUN echo built-by-runc > /marker.txt && id -u > /uid.txt\n")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +129,7 @@ func TestRuncStepRunner_E2E_NextjsShape(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	const df = `FROM alpine:3.20 AS base
+	const df = `FROM public.ecr.aws/docker/library/alpine:3.20 AS base
 RUN apk add --no-cache curl
 
 FROM base AS deps
@@ -212,7 +212,7 @@ func TestRuncStepRunner_E2E_Network(t *testing.T) {
 	cache := t.TempDir()
 	work := t.TempDir()
 	t.Cleanup(func() { removeBuildDir(t, work) })
-	df, err := parse.Parse("FROM alpine:3.20\nRUN apk add --no-cache git && git --version > /git.txt\n")
+	df, err := parse.Parse("FROM public.ecr.aws/docker/library/alpine:3.20\nRUN apk add --no-cache git && git --version > /git.txt\n")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,7 +244,7 @@ func TestRuncStepRunner_E2E_NetnsIsolation(t *testing.T) {
 	// IMDS must FAIL fast (-T 2 = 2s timeout): the blackhole route drops it, so
 	// wget can't even open the connection. A public host must SUCCEED. The RUN
 	// inverts the IMDS check (`|| echo blocked`) so a blocked IMDS is the pass.
-	df, err := parse.Parse("FROM alpine:3.20\n" +
+	df, err := parse.Parse("FROM public.ecr.aws/docker/library/alpine:3.20\n" +
 		"RUN wget -q -O- -T 5 http://example.com > /dev/null && echo egress-ok > /egress.txt\n" +
 		"RUN if wget -q -O- -T 2 http://169.254.169.254/ > /dev/null 2>&1; then echo IMDS-REACHABLE > /imds.txt; else echo imds-blocked > /imds.txt; fi\n")
 	if err != nil {
@@ -292,7 +292,7 @@ func TestRuncStepRunner_E2E_PidsLimit(t *testing.T) {
 		cache := t.TempDir()
 		work := t.TempDir()
 		t.Cleanup(func() { removeBuildDir(t, work) })
-		df, err := parse.Parse("FROM alpine:3.20\nRUN " + forkBomb + "\n")
+		df, err := parse.Parse("FROM public.ecr.aws/docker/library/alpine:3.20\nRUN " + forkBomb + "\n")
 		if err != nil {
 			t.Fatal(err)
 		}
