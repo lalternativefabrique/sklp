@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -138,6 +139,9 @@ type imageConfig struct {
 		// needs a writable backing since the rootfs is read-only.
 		Volumes map[string]struct{} `json:"Volumes"`
 		Labels  map[string]string   `json:"Labels"`
+		// ExposedPorts and StopSignal pass through to images built on this one.
+		ExposedPorts map[string]struct{} `json:"ExposedPorts"`
+		StopSignal   string              `json:"StopSignal"`
 		// User is the OCI image-config USER ("101", "nginx", "101:101", "nginx:nginx").
 		// Used to chown named/anon volume host dirs so the container process can
 		// write into them without a chown syscall at runtime.
@@ -155,6 +159,9 @@ type BaseConfig struct {
 	Entrypoint []string
 	Cmd        []string
 	Labels     map[string]string
+	Volumes    []string
+	Exposed    []string
+	StopSignal string
 }
 
 // PrepareImageWithEnv is PrepareImage plus the base image's OCI Env (the
@@ -192,7 +199,22 @@ func PrepareImageWithConfigFor(ctx context.Context, cacheRoot, ref, arch string)
 		Entrypoint: cfg.Config.Entrypoint,
 		Cmd:        cfg.Config.Cmd,
 		Labels:     cfg.Config.Labels,
+		Volumes:    sortedKeys(cfg.Config.Volumes),
+		Exposed:    sortedKeys(cfg.Config.ExposedPorts),
+		StopSignal: cfg.Config.StopSignal,
 	}, nil
+}
+
+func sortedKeys(m map[string]struct{}) []string {
+	if len(m) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 // PrepareImage is the exported entry to prepareImage for in-tree callers (the

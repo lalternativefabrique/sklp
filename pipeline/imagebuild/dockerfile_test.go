@@ -108,8 +108,8 @@ func TestParse_RunSecret(t *testing.T) {
 
 func TestParse_RejectsUnsupported(t *testing.T) {
 	for _, df := range []string{
-		"FROM alpine\nADD http://x/y /y\n",
-		"FROM alpine\nVOLUME /data\n",
+		"FROM alpine\nMAINTAINER someone\n",
+		"FROM alpine\nRUN cat <<EOF\nnever closed\n",
 	} {
 		if _, err := Parse(df); err == nil {
 			t.Errorf("expected rejection for:\n%s", df)

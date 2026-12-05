@@ -24,13 +24,27 @@ type builtImage struct {
 	layer  map[string]layerEntry
 	config struct {
 		Config struct {
-			Labels      map[string]string
-			Healthcheck *parse.Healthcheck
+			Labels       map[string]string
+			Healthcheck  *parse.Healthcheck
+			Cmd          []string
+			Volumes      map[string]struct{}
+			ExposedPorts map[string]struct{}
+			StopSignal   string
+			OnBuild      []string
 		} `json:"config"`
 	}
 }
 
 func buildForTest(t *testing.T, cache, dockerfile string) builtImage {
+	t.Helper()
+	img, err := buildInContext(t, cache, t.TempDir(), dockerfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return img
+}
+
+func buildInContext(t *testing.T, cache, contextDir, dockerfile string) (builtImage, error) {
 	t.Helper()
 	df, err := parse.Parse(dockerfile)
 	if err != nil {
@@ -44,9 +58,9 @@ func buildForTest(t *testing.T, cache, dockerfile string) builtImage {
 	t.Cleanup(func() { removeBuildDir(t, work) })
 	runner := runnerbuild.RuncStepRunner{CacheRoot: cache, SlirpBin: slirp, Stdout: os.Stderr, Stderr: os.Stderr}
 	var progress strings.Builder
-	res, err := Build(context.Background(), cache, filepath.Join(work, "stages"), df, Options{ContextDir: t.TempDir(), CacheDir: filepath.Join(cache, "runcache"), Progress: &progress}, runner)
+	res, err := Build(context.Background(), cache, filepath.Join(work, "stages"), df, Options{ContextDir: contextDir, CacheDir: filepath.Join(cache, "runcache"), Progress: &progress}, runner)
 	if err != nil {
-		t.Fatalf("build: %v\n%s", err, progress.String())
+		return builtImage{}, fmt.Errorf("build: %w\n%s", err, progress.String())
 	}
 	defer res.Close()
 	if strings.Contains(progress.String(), "overlay mount failed") {
@@ -61,7 +75,7 @@ func buildForTest(t *testing.T, cache, dockerfile string) builtImage {
 	if err := json.Unmarshal(img.ConfigJSON, &out.config); err != nil {
 		t.Fatal(err)
 	}
-	return out
+	return out, nil
 }
 
 func instructionsCache(t *testing.T) string {
@@ -159,5 +173,30 @@ LABEL own=1
 	}
 	if h := img.config.Config.Healthcheck; h == nil || h.Retries != 4 {
 		t.Errorf("FROM <stage> keeps the stage's healthcheck, got %+v", h)
+	}
+}
+
+func TestBuild_VolumeStopSignalOnbuildAndBaseInheritance(t *testing.T) {
+	cache := instructionsCache(t)
+	img := buildForTest(t, cache, `FROM public.ecr.aws/docker/library/redis:7-alpine AS b
+VOLUME /extra
+STOPSIGNAL SIGINT
+FROM b
+VOLUME ["/logs"]
+EXPOSE 8080
+ONBUILD RUN echo later
+`)
+	c := img.config.Config
+	if want := map[string]struct{}{"/data": {}, "/extra": {}, "/logs": {}}; !reflect.DeepEqual(c.Volumes, want) {
+		t.Errorf("volumes from the base image, the stage and this stage, got %v", c.Volumes)
+	}
+	if want := map[string]struct{}{"6379/tcp": {}, "8080/tcp": {}}; !reflect.DeepEqual(c.ExposedPorts, want) {
+		t.Errorf("exposed ports keep the base image's, got %v", c.ExposedPorts)
+	}
+	if c.StopSignal != "SIGINT" {
+		t.Errorf("STOPSIGNAL passes to a child stage, got %q", c.StopSignal)
+	}
+	if !reflect.DeepEqual(c.OnBuild, []string{"RUN echo later"}) {
+		t.Errorf("ONBUILD is recorded, got %v", c.OnBuild)
 	}
 }
