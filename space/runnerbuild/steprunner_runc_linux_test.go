@@ -11,10 +11,10 @@ import (
 )
 
 // helpers to read the loosely-typed spec map.
-func mustBuildStepSpec(t *testing.T, r RuncStepRunner, absRoot, script string, isolatedNet bool, exitDir, selfExe, resolvConf string, resources map[string]any, cgroupsPath string) map[string]any {
+func mustBuildStepSpec(t *testing.T, r RuncStepRunner, absRoot string, isolatedNet bool, exitDir, selfExe, resolvConf string, resources map[string]any, cgroupsPath string) map[string]any {
 	t.Helper()
 	uidMappings, gidMappings := ociproc.IDMappingsWithSubIDs(os.Getuid(), os.Getgid(), 200000, 70000, 300000, 80000)
-	return r.buildStepSpecWithMappings(absRoot, script, isolatedNet, exitDir, selfExe, resolvConf, resources, cgroupsPath, uidMappings, gidMappings)
+	return r.buildStepSpecWithMappings(absRoot, isolatedNet, exitDir, selfExe, resolvConf, resources, cgroupsPath, uidMappings, gidMappings)
 }
 
 func specLinux(t *testing.T, spec map[string]any) map[string]any {
@@ -40,7 +40,7 @@ func nsTypes(t *testing.T, spec map[string]any) map[string]bool {
 // present.
 func TestRuncStepSpec_IsolatedNetHasNetworkNamespace(t *testing.T) {
 	r := RuncStepRunner{CacheRoot: "/cache"}
-	spec := mustBuildStepSpec(t, r, "/abs/rootfs", "true", true, "/tmp/ctl", "/usr/bin/sklp", "/bundle/resolv.conf", nil, "")
+	spec := mustBuildStepSpec(t, r, "/abs/rootfs", true, "/tmp/ctl", "/usr/bin/sklp", "/bundle/resolv.conf", nil, "")
 	ns := nsTypes(t, spec)
 	if !ns["network"] {
 		t.Error("isolatedNet=true must declare a private network namespace")
@@ -57,7 +57,7 @@ func TestRuncStepSpec_IsolatedNetHasNetworkNamespace(t *testing.T) {
 // resolv.conf is bound in for DNS.
 func TestRuncStepSpec_HostNetFallback(t *testing.T) {
 	r := RuncStepRunner{CacheRoot: "/cache"}
-	spec := mustBuildStepSpec(t, r, "/abs/rootfs", "true", false, "/tmp/ctl", "/usr/bin/sklp", "/bundle/resolv.conf", nil, "")
+	spec := mustBuildStepSpec(t, r, "/abs/rootfs", false, "/tmp/ctl", "/usr/bin/sklp", "/bundle/resolv.conf", nil, "")
 	if nsTypes(t, spec)["network"] {
 		t.Error("isolatedNet=false must omit the network namespace (host netns)")
 	}
@@ -77,7 +77,7 @@ func TestRuncStepSpec_HostNetFallback(t *testing.T) {
 // host's resolver.
 func TestRuncStepSpec_IsolatedNetUsesSlirpResolv(t *testing.T) {
 	r := RuncStepRunner{CacheRoot: "/cache"}
-	spec := mustBuildStepSpec(t, r, "/abs/rootfs", "true", true, "/tmp/ctl", "/usr/bin/sklp", "/bundle/resolv.conf", nil, "")
+	spec := mustBuildStepSpec(t, r, "/abs/rootfs", true, "/tmp/ctl", "/usr/bin/sklp", "/bundle/resolv.conf", nil, "")
 	var src string
 	for _, m := range spec["mounts"].([]map[string]any) {
 		if m["destination"] == "/etc/resolv.conf" {
@@ -99,7 +99,7 @@ func TestRuncStepSpec_IsolatedNetUsesSlirpResolv(t *testing.T) {
 // so the step reports $? without touching the rootfs/layer.
 func TestRuncStepSpec_ExitChannelBind(t *testing.T) {
 	r := RuncStepRunner{CacheRoot: "/cache"}
-	spec := mustBuildStepSpec(t, r, "/abs/rootfs", "true", true, "/bundle/ctl", "/usr/bin/sklp", "/bundle/resolv.conf", nil, "")
+	spec := mustBuildStepSpec(t, r, "/abs/rootfs", true, "/bundle/ctl", "/usr/bin/sklp", "/bundle/resolv.conf", nil, "")
 	found := false
 	for _, m := range spec["mounts"].([]map[string]any) {
 		if m["destination"] == "/run/sklp" {
@@ -129,7 +129,7 @@ func TestRuncStepSpec_ExitChannelBind(t *testing.T) {
 func TestRuncStepSpec_BlackholeHookOnIsolatedOnly(t *testing.T) {
 	r := RuncStepRunner{CacheRoot: "/cache"}
 
-	iso := mustBuildStepSpec(t, r, "/abs/rootfs", "true", true, "/tmp/ctl", "/usr/bin/sklp", "/bundle/resolv.conf", nil, "")
+	iso := mustBuildStepSpec(t, r, "/abs/rootfs", true, "/tmp/ctl", "/usr/bin/sklp", "/bundle/resolv.conf", nil, "")
 	hooks, ok := iso["hooks"].(map[string]any)
 	if !ok {
 		t.Fatal("isolated-net spec must declare hooks")
@@ -142,7 +142,7 @@ func TestRuncStepSpec_BlackholeHookOnIsolatedOnly(t *testing.T) {
 		t.Errorf("hook path = %v, want the sklp self-exe", cc[0]["path"])
 	}
 
-	host := mustBuildStepSpec(t, r, "/abs/rootfs", "true", false, "/tmp/ctl", "/usr/bin/sklp", "/bundle/resolv.conf", nil, "")
+	host := mustBuildStepSpec(t, r, "/abs/rootfs", false, "/tmp/ctl", "/usr/bin/sklp", "/bundle/resolv.conf", nil, "")
 	if _, has := host["hooks"]; has {
 		t.Error("host-net fallback must not declare a blackhole hook")
 	}
@@ -153,7 +153,7 @@ func TestRuncStepSpec_BlackholeHookOnIsolatedOnly(t *testing.T) {
 func TestRuncStepSpec_CgroupLimits(t *testing.T) {
 	r := RuncStepRunner{CacheRoot: "/cache"}
 
-	bare := specLinux(t, mustBuildStepSpec(t, r, "/abs/rootfs", "true", true, "/c", "/sklp", "/r", nil, ""))
+	bare := specLinux(t, mustBuildStepSpec(t, r, "/abs/rootfs", true, "/c", "/sklp", "/r", nil, ""))
 	if _, has := bare["resources"]; has {
 		t.Error("linux.resources present with no limits")
 	}
@@ -162,7 +162,7 @@ func TestRuncStepSpec_CgroupLimits(t *testing.T) {
 	}
 
 	res := map[string]any{"pids": map[string]any{"limit": int64(4096)}}
-	lx := specLinux(t, mustBuildStepSpec(t, r, "/abs/rootfs", "true", true, "/c", "/sklp", "/r", res, "user.slice:sklp:x"))
+	lx := specLinux(t, mustBuildStepSpec(t, r, "/abs/rootfs", true, "/c", "/sklp", "/r", res, "user.slice:sklp:x"))
 	got, ok := lx["resources"].(map[string]any)
 	if !ok || got["pids"] == nil {
 		t.Errorf("linux.resources missing pids: %v", lx["resources"])
@@ -176,7 +176,7 @@ func TestRuncStepSpec_CgroupLimits(t *testing.T) {
 // the opposite of a service spec.
 func TestRuncStepSpec_RootfsWritable(t *testing.T) {
 	r := RuncStepRunner{CacheRoot: "/cache"}
-	spec := mustBuildStepSpec(t, r, "/abs/rootfs", "true", true, "/tmp/ctl", "/usr/bin/sklp", "/bundle/resolv.conf", nil, "")
+	spec := mustBuildStepSpec(t, r, "/abs/rootfs", true, "/tmp/ctl", "/usr/bin/sklp", "/bundle/resolv.conf", nil, "")
 	root := spec["root"].(map[string]any)
 	if root["readonly"].(bool) {
 		t.Error("root.readonly = true; a build step must be able to write its rootfs")
@@ -190,7 +190,7 @@ func TestRuncStepSpec_RootfsWritable(t *testing.T) {
 // it must match the unshare runner's --map-users=1:100000:65535 shape.
 func TestRuncStepSpec_SubuidMapping(t *testing.T) {
 	r := RuncStepRunner{CacheRoot: "/cache"}
-	spec := mustBuildStepSpec(t, r, "/abs/rootfs", "true", true, "/tmp/ctl", "/usr/bin/sklp", "/bundle/resolv.conf", nil, "")
+	spec := mustBuildStepSpec(t, r, "/abs/rootfs", true, "/tmp/ctl", "/usr/bin/sklp", "/bundle/resolv.conf", nil, "")
 	uidMaps := specLinux(t, spec)["uidMappings"].([]map[string]any)
 	if len(uidMaps) != 2 {
 		t.Fatalf("want 2 uid mappings (root + subuid range), got %d", len(uidMaps))
@@ -206,7 +206,7 @@ func TestRuncStepSpec_SubuidMapping(t *testing.T) {
 // protection and a build step must not escalate past it.
 func TestRuncStepSpec_NoSysAdmin(t *testing.T) {
 	r := RuncStepRunner{CacheRoot: "/cache"}
-	spec := mustBuildStepSpec(t, r, "/abs/rootfs", "true", true, "/tmp/ctl", "/usr/bin/sklp", "/bundle/resolv.conf", nil, "")
+	spec := mustBuildStepSpec(t, r, "/abs/rootfs", true, "/tmp/ctl", "/usr/bin/sklp", "/bundle/resolv.conf", nil, "")
 	caps := spec["process"].(map[string]any)["capabilities"].(map[string]any)
 	for _, set := range []string{"bounding", "effective", "permitted"} {
 		for _, c := range caps[set].([]string) {
@@ -224,7 +224,7 @@ func TestRuncStepSpec_CacheMountsAsBinds(t *testing.T) {
 		CacheRoot:   "/cache",
 		CacheMounts: []CacheMount{{Source: "/host/go-mod", Target: "/root/go/pkg/mod"}},
 	}
-	spec := mustBuildStepSpec(t, r, "/abs/rootfs", "true", true, "/tmp/ctl", "/usr/bin/sklp", "/bundle/resolv.conf", nil, "")
+	spec := mustBuildStepSpec(t, r, "/abs/rootfs", true, "/tmp/ctl", "/usr/bin/sklp", "/bundle/resolv.conf", nil, "")
 	found := false
 	for _, m := range spec["mounts"].([]map[string]any) {
 		if m["destination"] == "/root/go/pkg/mod" {
@@ -239,34 +239,31 @@ func TestRuncStepSpec_CacheMountsAsBinds(t *testing.T) {
 	}
 }
 
-// The build script must batch all runs under `set -e` (in a sub-shell), export
-// the image env after the baked PATH (so the image PATH wins), capture the
-// status to the exit file, and run each command.
-func TestRuncBuildScript_BatchesUnderSetE(t *testing.T) {
+// The plan layers the image env over the baked defaults (so the image PATH
+// wins), carries ExtraEnv, keeps every step and reports to the exit file.
+func TestRuncStepPlan_LayersEnvAndKeepsSteps(t *testing.T) {
 	r := RuncStepRunner{
 		ImageEnv: []string{"PATH=/usr/local/go/bin:/usr/bin"},
-		ExtraEnv: []string{"GITHUB_TOKEN=secret"},
+		ExtraEnv: []string{"GITHUB_TOKEN=secret", "PATH=/extra"},
 	}
-	script := r.buildScript([]string{"apt-get update", "go build ./..."})
-	// The RUNs run in a sub-shell with `set -e`; the env exports precede it.
-	if !strings.Contains(script, "(\n  set -e\n") {
-		t.Error("RUN batch must run in a `set -e` sub-shell")
+	plan := r.stepPlan(ShellSteps([]string{"apt-get update", "go build ./..."}))
+	if got := envValue(plan.Env, "PATH"); got != "/usr/local/go/bin:/usr/bin" {
+		t.Errorf("PATH = %q, want the image PATH", got)
 	}
-	if !strings.Contains(script, "GITHUB_TOKEN") {
-		t.Error("ExtraEnv not exported")
+	if envValue(plan.Env, "GITHUB_TOKEN") != "secret" {
+		t.Error("ExtraEnv not carried")
 	}
-	// The exit status must be captured to the exit file so the build can fail.
-	if !strings.Contains(script, exitFilePath) {
-		t.Errorf("script must write the exit code to %s", exitFilePath)
+	if envValue(plan.Env, "HOME") != "/root" || envValue(plan.Env, "TMPDIR") != "/tmp" {
+		t.Errorf("HOME/TMPDIR defaults missing: %v", plan.Env)
 	}
-	// Image PATH export must come AFTER the baked PATH export so it wins.
-	bakedIdx := strings.Index(script, "/opt/sklp/tools/bin")
-	imageIdx := strings.Index(script, "/usr/local/go/bin")
-	if bakedIdx < 0 || imageIdx < 0 || imageIdx < bakedIdx {
-		t.Errorf("image PATH must be exported after baked PATH (baked@%d image@%d)", bakedIdx, imageIdx)
+	if !plan.HomeFromUser {
+		t.Error("an image without HOME must let a USER step get its own home")
 	}
-	if !strings.Contains(script, "apt-get update") || !strings.Contains(script, "go build ./...") {
-		t.Error("not all RUN commands present in script")
+	if plan.ExitFile != exitFilePath {
+		t.Errorf("exit file = %q, want %q", plan.ExitFile, exitFilePath)
+	}
+	if len(plan.Steps) != 2 || plan.Steps[1].Argv[2] != "go build ./..." {
+		t.Errorf("steps = %+v", plan.Steps)
 	}
 }
 
@@ -293,7 +290,7 @@ func TestRuncWithStage_CopiesConfig(t *testing.T) {
 func TestBuildStepSpec_Hardened(t *testing.T) {
 	var r RuncStepRunner
 	for _, iso := range []bool{true, false} {
-		lx := specLinux(t, mustBuildStepSpec(t, r, "/abs/rootfs", "true", iso, "/c", "/sklp", "/r", nil, ""))
+		lx := specLinux(t, mustBuildStepSpec(t, r, "/abs/rootfs", iso, "/c", "/sklp", "/r", nil, ""))
 		if _, ok := lx["maskedPaths"]; !ok {
 			t.Errorf("build step(iso=%v) missing maskedPaths", iso)
 		}
@@ -312,7 +309,7 @@ func TestBuildStepSpec_Hardened(t *testing.T) {
 
 func TestRuncStepSpec_InHolderDeclaresNoUserNamespace(t *testing.T) {
 	r := RuncStepRunner{CacheRoot: "/cache"}.InNamespaceOf(4242).(RuncStepRunner)
-	spec, err := r.buildStepSpec("/abs/rootfs", "true", true, "/tmp/ctl", "/usr/bin/sklp", "/bundle/resolv.conf", nil, "")
+	spec, err := r.buildStepSpec("/abs/rootfs", true, "/tmp/ctl", "/usr/bin/sklp", "/bundle/resolv.conf", nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -363,7 +360,7 @@ func TestRuncStepRunner_InHolderUsesThePathTheHolderSees(t *testing.T) {
 	if got := r.inHolder("/proc/42420/root/x"); got != "/proc/42420/root/x" {
 		t.Errorf("another pid's view must stay untouched, got %q", got)
 	}
-	spec, err := r.buildStepSpec("/work/stage-0", "true", false, "/tmp/ctl", "", "", nil, "")
+	spec, err := r.buildStepSpec("/work/stage-0", false, "/tmp/ctl", "", "", nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}

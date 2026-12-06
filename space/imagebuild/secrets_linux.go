@@ -19,7 +19,7 @@ import (
 // persist in the produced rootfs (Docker's secret-mount guarantee). A requested
 // secret with no provided value is left absent: the RUN sees an empty file path
 // and fails on its own, surfacing a clear "secret X not provided" upstream.
-func runWithSecrets(ctx context.Context, rootfs string, r parse.RunSpec, opts Options, steps runnerbuild.StepRunner) error {
+func runWithSecrets(ctx context.Context, rootfs string, r parse.RunSpec, step runnerbuild.Step, opts Options, steps runnerbuild.StepRunner) error {
 	var staged []string
 	defer func() {
 		for _, p := range staged {
@@ -46,7 +46,7 @@ func runWithSecrets(ctx context.Context, rootfs string, r parse.RunSpec, opts Op
 	// a bare one — else a secret RUN on e.g. golang would not find `go` (the
 	// image PATH is absent). The secret files exist at their targets for the
 	// duration of this single Exec.
-	return steps.Exec(ctx, rootfs, []string{r.Cmd})
+	return runnerbuild.ExecSteps(ctx, steps, rootfs, []runnerbuild.Step{step})
 }
 
 func copyFile(src, dst string, mode os.FileMode) error {

@@ -103,24 +103,13 @@ func TestCacheEnvForMounts_NoMounts(t *testing.T) {
 	}
 }
 
-// TestBuildScript_CacheEnvWinsOverImageEnv proves ordering: the assembled shell
-// must export GOMODCACHE AFTER the image's own GOPATH, or the base image's
-// layout wins and the cache mount misses.
-func TestBuildScript_CacheEnvWinsOverImageEnv(t *testing.T) {
+func TestStepPlan_CacheEnvWinsOverImageEnv(t *testing.T) {
 	r := RuncStepRunner{
-		ImageEnv:    []string{"GOPATH=/go"},
+		ImageEnv:    []string{"GOPATH=/go", "GOMODCACHE=/go/pkg/mod"},
 		CacheMounts: []CacheMount{{Source: "/host/go-mod", Target: "/root/go/pkg/mod"}},
 	}
-
-	script := r.buildScript([]string{"go mod download"})
-
-	// The exports are shell-quoted, so match on the variable name only.
-	gopath := strings.Index(script, "GOPATH=")
-	gomod := strings.Index(script, "GOMODCACHE=")
-	if gomod < 0 {
-		t.Fatalf("buildScript did not export GOMODCACHE:\n%s", script)
-	}
-	if gopath >= 0 && gomod < gopath {
-		t.Errorf("GOMODCACHE exported before the image's GOPATH; the image env would win:\n%s", script)
+	env := r.stepPlan(ShellSteps([]string{"go mod download"})).Env
+	if got := envValue(env, "GOMODCACHE"); got != "/root/go/pkg/mod" {
+		t.Errorf("GOMODCACHE = %q, want the mounted cache: the image env must not win\n%v", got, env)
 	}
 }

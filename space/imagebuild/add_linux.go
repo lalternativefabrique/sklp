@@ -39,12 +39,12 @@ func expandHeredocs(docs []parse.Heredoc, vars parse.Vars, declared map[string]b
 	return out
 }
 
-// runCommand turns a RUN body into the shell snippet the step runner batches:
-// an exec form runs without a shell, a heredoc-only RUN runs its body as a
-// script, and anything else runs under the stage's SHELL.
-func runCommand(cmd string, docs []parse.Heredoc, shell []string) string {
+// runArgv turns a RUN body into the argv of its own process: an exec form
+// runs as given, a heredoc-only RUN runs its body as a script, anything else
+// runs under the stage's SHELL.
+func runArgv(cmd string, docs []parse.Heredoc, shell []string) []string {
 	if argv, ok := parse.ExecForm(cmd); ok {
-		return quoteArgv(argv)
+		return argv
 	}
 	if len(shell) == 0 {
 		shell = parse.DefaultShell
@@ -52,26 +52,16 @@ func runCommand(cmd string, docs []parse.Heredoc, shell []string) string {
 	if name, ok := parse.HeredocSource(strings.TrimSpace(cmd)); ok && len(docs) == 1 && docs[0].Name == name && !strings.ContainsAny(strings.TrimSpace(cmd), " \t") {
 		body := docs[0].Body
 		if strings.HasPrefix(body, "#!") {
-			return "(f=$(mktemp) && printf %s " + shellQuoteArg(body) + ` > "$f" && chmod 700 "$f" && if "$f"; then rm -f "$f"; else c=$?; rm -f "$f"; exit $c; fi)`
+			script := "f=$(mktemp) && printf %s " + shellQuoteArg(body) + ` > "$f" && chmod 700 "$f" && if "$f"; then rm -f "$f"; else c=$?; rm -f "$f"; exit $c; fi`
+			return append(slices.Clone(parse.DefaultShell), script)
 		}
-		return quoteArgv(append(slices.Clone(shell), body))
+		return append(slices.Clone(shell), body)
 	}
 	full := cmd
 	for _, d := range docs {
 		full += "\n" + d.Body + d.Name
 	}
-	if slices.Equal(shell, parse.DefaultShell) {
-		return full
-	}
-	return quoteArgv(append(slices.Clone(shell), full))
-}
-
-func quoteArgv(argv []string) string {
-	q := make([]string, len(argv))
-	for i, a := range argv {
-		q[i] = shellQuoteArg(a)
-	}
-	return strings.Join(q, " ")
+	return append(slices.Clone(shell), full)
 }
 
 func writeHeredoc(dir, name string, docs []parse.Heredoc) (string, error) {

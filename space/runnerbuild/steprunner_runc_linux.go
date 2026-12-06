@@ -75,8 +75,10 @@ func (r RuncStepRunner) InNamespaceOf(pid int) StepRunner {
 // WithStage returns a copy configured for one build stage: the base image env
 // (so the image PATH wins) plus the stage's cache mounts appended. Satisfies
 // the StepRunner stage-configuration hook used by imagebuild.Build.
-const runcStepExports = "export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/opt/sklp/tools/bin" +
-	" DEBIAN_FRONTEND=noninteractive TMPDIR=/tmp HOME=/root LC_ALL=C\n"
+var runcStepDefaults = []string{
+	"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/opt/sklp/tools/bin",
+	"DEBIAN_FRONTEND=noninteractive", "TMPDIR=/tmp", "HOME=/root", "LC_ALL=C",
+}
 
 func (r RuncStepRunner) WithStage(imageEnv []string, cacheMounts []CacheMount) StepRunner {
 	r.ImageEnv = imageEnv
@@ -102,6 +104,13 @@ func (r RuncStepRunner) WithStage(imageEnv []string, cacheMounts []CacheMount) S
 // best-effort, same spirit as the run path: a build that needs egress on a host
 // without slirp keeps working rather than failing, just without the isolation.
 func (r RuncStepRunner) Exec(ctx context.Context, rootfsDir string, runs []string) error {
+	return r.ExecSteps(ctx, rootfsDir, ShellSteps(runs))
+}
+
+// ExecSteps runs steps in one container whose init is the step driver, the
+// running sklp bind-mounted read-only: each step is its own process, as its
+// own user, and the first failure stops the rest.
+func (r RuncStepRunner) ExecSteps(ctx context.Context, rootfsDir string, steps []Step) error {
 	stdout, stderr := r.Stdout, r.Stderr
 	if stdout == nil {
 		stdout = os.Stdout
@@ -168,16 +177,23 @@ func (r RuncStepRunner) Exec(ctx context.Context, rootfsDir string, runs []strin
 		return err
 	}
 
-	// selfExe is the sklp binary re-exec'd as the createContainer blackhole
-	// hook. If we can't resolve it, the isolated-net path can't install the
-	// filter — fail rather than run an unfiltered isolated build.
-	selfExe := ""
+	selfExe, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("runc step runner: resolve self for the step driver: %w", err)
+	}
+	if err := requireStaticDriver(selfExe); err != nil {
+		return fmt.Errorf("runc step runner: %w", err)
+	}
+	plan, err := json.Marshal(r.stepPlan(steps))
+	if err != nil {
+		return err
+	}
+	// 0600: the plan carries ExtraEnv (e.g. GITHUB_TOKEN).
+	if err := os.WriteFile(filepath.Join(exitDir, "plan.json"), plan, 0o600); err != nil {
+		return err
+	}
 	resolvConf := ""
 	if isolatedNet {
-		selfExe, err = os.Executable()
-		if err != nil {
-			return fmt.Errorf("runc step runner: resolve self for blackhole hook: %w", err)
-		}
 		// In the isolated netns slirp serves DNS on 10.0.2.3, but nothing points
 		// the container at it — write a resolv.conf in the bundle and bind it in.
 		// (Host-net mode binds the host resolv.conf instead; see buildStepSpec.)
@@ -213,8 +229,7 @@ func (r RuncStepRunner) Exec(ctx context.Context, rootfsDir string, runs []strin
 		}
 	}
 
-	script := r.buildScript(runs)
-	spec, err := r.buildStepSpec(r.inHolder(absRoot), script, isolatedNet, exitDir, selfExe, resolvConf, resources, cgroupsPath)
+	spec, err := r.buildStepSpec(r.inHolder(absRoot), isolatedNet, exitDir, selfExe, resolvConf, resources, cgroupsPath)
 	if err != nil {
 		return err
 	}
@@ -315,54 +330,51 @@ func withStepTail(err error, log string) error {
 // side reads it back to fail the build on a non-zero RUN — necessary because
 // the create/start launch (needed to wire slirp before the workload runs)
 // gives no exit code directly.
-const exitFilePath = "/run/sklp/exit"
+const (
+	exitFilePath   = "/run/sklp/exit"
+	stepPlanPath   = "/run/sklp/plan.json"
+	stepDriverPath = "/run/sklp/step"
+)
 
-// buildScript assembles the in-container shell: the env exports (ExtraEnv +
-// baked/image PATH + load-bearing HOME/TMPDIR), then the batched RUNs in a
-// sub-shell whose status is written to exitFilePath. The env-export shape
-// mirrors UnshareStepRunner so a Dockerfile behaves the same under either
-// engine; the exit-file wrapper is the runc-specific addition.
-func (r RuncStepRunner) buildScript(runs []string) string {
-	var b strings.Builder
-	for _, e := range r.ExtraEnv {
-		fmt.Fprintf(&b, "export %s\n", shellQuoteEnv(e))
+// stepPlan is the environment every step starts from, in the order the
+// layers override each other: ExtraEnv, the baked defaults, the image env, the
+// HOME/TMPDIR fallbacks, then the cache mounts' toolchain dirs. The tools dir
+// stays last on the baked PATH: its binaries are symlinks into the runner
+// image's own tools cache, dead inside an application image, so the base
+// image's toolchain must win.
+func (r RuncStepRunner) stepPlan(steps []Step) stepPlan {
+	var env []string
+	for _, layer := range [][]string{r.ExtraEnv, runcStepDefaults, r.ImageEnv} {
+		for _, kv := range layer {
+			k, v, _ := strings.Cut(kv, "=")
+			env = setEnv(env, k, v)
+		}
 	}
-	// The tools dir goes LAST. Its binaries are symlinks into the runner
-	// image's own tools cache (/opt/sklp/tools/go/<ver>/…), which does not
-	// exist inside the base image's rootfs — so `go` there resolves to a dead
-	// link and dies with "cannot find GOROOT directory". Relying on ImageEnv to
-	// win on a later duplicate is not enough: an image that publishes no PATH
-	// leaves the dead link in front. Ordering it behind the image's own
-	// directories makes the base image's toolchain win either way, while still
-	// letting a runner-image build reach its baked tools.
-	b.WriteString(runcStepExports)
-	for _, e := range r.ImageEnv {
-		fmt.Fprintf(&b, "export %s\n", shellQuoteEnv(e))
+	for _, k := range []string{"HOME", "TMPDIR"} {
+		if envValue(env, k) == "" {
+			env = setEnv(env, k, map[string]string{"HOME": "/root", "TMPDIR": "/tmp"}[k])
+		}
 	}
-	// Re-assert HOME/TMPDIR last so an image that omits them still works.
-	b.WriteString("export HOME=${HOME:-/root} TMPDIR=${TMPDIR:-/tmp}\n")
-	// After ImageEnv: point each toolchain at the dir we actually mounted, or the
-	// base image's own GOPATH/PNPM_HOME sends the writes past the cache.
-	for _, e := range cacheEnvForMounts(r.CacheMounts) {
-		fmt.Fprintf(&b, "export %s\n", shellQuoteEnv(e))
+	for _, kv := range cacheEnvForMounts(r.CacheMounts) {
+		k, v, _ := strings.Cut(kv, "=")
+		env = setEnv(env, k, v)
 	}
+	return stepPlan{
+		Env:          env,
+		HomeFromUser: !imageSetsHome(r.ImageEnv),
+		Steps:        steps,
+		ExitFile:     exitFilePath,
+		Debug:        os.Getenv(StepEnvDebugVar) != "",
+	}
+}
 
-	// Run the batch in a sub-shell with `set -e` so it aborts on the first
-	// failing RUN, capture its status, write it to the exit file (which lives on
-	// a bundle bind mount), then exit 0 — the CONTAINER always exits cleanly so
-	// runc tears down normally; the Go side decides build success from the file.
-	b.WriteString("(\n  set -e\n")
-	dbg := stepEnvDebugPrefix()
-	for _, run := range runs {
-		b.WriteString("  ")
-		b.WriteString(dbg)
-		b.WriteString(run)
-		b.WriteString("\n")
+func imageSetsHome(env []string) bool {
+	for _, kv := range env {
+		if k, v, _ := strings.Cut(kv, "="); k == "HOME" && v != "" {
+			return true
+		}
 	}
-	b.WriteString(")\n")
-	fmt.Fprintf(&b, "code=$?\nmkdir -p %s 2>/dev/null || true\nprintf %%s \"$code\" > %s\nexit 0\n",
-		filepath.Dir(exitFilePath), exitFilePath)
-	return b.String()
+	return false
 }
 
 // checkExit reads the exit code the step script wrote to the bundle ctl dir
@@ -400,19 +412,19 @@ func (r RuncStepRunner) checkExit(exitDir string) error {
 // fallback when slirp is unavailable). When sharing the host netns the host
 // resolv.conf is bound in for DNS; with the isolated netns slirp provides DNS
 // (10.0.2.3) so no resolv.conf bind is needed.
-func (r RuncStepRunner) buildStepSpec(absRoot, script string, isolatedNet bool, exitDir, selfExe, resolvConf string, resources map[string]any, cgroupsPath string) (map[string]any, error) {
+func (r RuncStepRunner) buildStepSpec(absRoot string, isolatedNet bool, exitDir, selfExe, resolvConf string, resources map[string]any, cgroupsPath string) (map[string]any, error) {
 	if r.EnterPID > 0 {
-		return r.buildStepSpecWithMappings(absRoot, script, isolatedNet, exitDir, selfExe, resolvConf, resources, cgroupsPath, nil, nil), nil
+		return r.buildStepSpecWithMappings(absRoot, isolatedNet, exitDir, selfExe, resolvConf, resources, cgroupsPath, nil, nil), nil
 	}
 	uid, gid := os.Getuid(), os.Getgid()
 	uidMappings, gidMappings, err := ociproc.ResolveIDMappings(uid, gid)
 	if err != nil {
 		return nil, err
 	}
-	return r.buildStepSpecWithMappings(absRoot, script, isolatedNet, exitDir, selfExe, resolvConf, resources, cgroupsPath, uidMappings, gidMappings), nil
+	return r.buildStepSpecWithMappings(absRoot, isolatedNet, exitDir, selfExe, resolvConf, resources, cgroupsPath, uidMappings, gidMappings), nil
 }
 
-func (r RuncStepRunner) buildStepSpecWithMappings(absRoot, script string, isolatedNet bool, exitDir, selfExe, resolvConf string, resources map[string]any, cgroupsPath string, uidMappings, gidMappings []map[string]any) map[string]any {
+func (r RuncStepRunner) buildStepSpecWithMappings(absRoot string, isolatedNet bool, exitDir, selfExe, resolvConf string, resources map[string]any, cgroupsPath string, uidMappings, gidMappings []map[string]any) map[string]any {
 	mounts := []map[string]any{
 		{"destination": "/proc", "type": "proc", "source": "proc"},
 		{"destination": "/tmp", "type": "tmpfs", "source": "tmpfs",
@@ -432,6 +444,8 @@ func (r RuncStepRunner) buildStepSpecWithMappings(absRoot, script string, isolat
 		// rootfs/layer. Private to this container.
 		{"destination": "/run/sklp", "type": "bind", "source": exitDir,
 			"options": []string{"rbind", "rw"}},
+		{"destination": stepDriverPath, "type": "bind", "source": selfExe,
+			"options": []string{"bind", "ro"}},
 	}
 	// DNS: host-net binds the host resolv.conf (the host's resolver is the right
 	// one); isolated-net binds a bundle resolv.conf pointing at slirp's DNS
@@ -501,9 +515,10 @@ func (r RuncStepRunner) buildStepSpecWithMappings(absRoot, script string, isolat
 		"process": map[string]any{
 			"terminal": false,
 			"user":     map[string]any{"uid": 0, "gid": 0},
-			"args":     []string{"/bin/sh", "-c", script},
+			"args":     []string{stepDriverPath},
 			"env": []string{
 				"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+				stepPlanEnv + "=" + stepPlanPath,
 			},
 			"cwd": "/",
 			"capabilities": map[string]any{

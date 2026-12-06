@@ -435,7 +435,7 @@ func runStage(ctx context.Context, df *parse.Dockerfile, stageRootfs []string, i
 	// name in neither is left verbatim for the shell, since a RUN body may define
 	// and use its own shell variables the builder must not touch.
 	declared := declaredNames(df, idx, globalArgs, baseEnv)
-	var pendingRuns []string
+	var pendingRuns []runnerbuild.Step
 	// curWorkdir tracks the in-stage WORKDIR: every RUN runs from it (Docker
 	// semantics) and a relative COPY dest is resolved against it. Seeded from the
 	// base image's WorkingDir (res.Workdir); "/" when the base sets none.
@@ -461,14 +461,9 @@ func runStage(ctx context.Context, df *parse.Dockerfile, stageRootfs []string, i
 		// Batched RUNs execute here, not where their progress line was printed,
 		// so this is the only place their real cost can be attributed.
 		label := fmt.Sprintf("%d RUN(s)", len(pendingRuns))
-		err := opts.timed(label, func() error { return stageRunner().Exec(ctx, rootfs, pendingRuns) })
+		err := opts.timed(label, func() error { return runnerbuild.ExecSteps(ctx, stageRunner(), rootfs, pendingRuns) })
 		pendingRuns = nil
 		return err
-	}
-	// withCd prefixes a RUN body with `cd <curWorkdir> &&` so it executes in the
-	// current WORKDIR. At "/" it is a no-op prefix (cd / is harmless).
-	withCd := func(cmd string) string {
-		return "cd " + shellQuoteArg(curWorkdir) + " && " + cmd
 	}
 
 	for _, in := range st.Instructions {
@@ -503,7 +498,7 @@ func runStage(ctx context.Context, df *parse.Dockerfile, stageRootfs []string, i
 			if err != nil {
 				return fmt.Errorf("stage %d line %d: %w", idx, in.Line, err)
 			}
-			r.Cmd = runCommand(r.Cmd, in.Heredocs, res.Shell)
+			step := runnerbuild.Step{Argv: runArgv(r.Cmd, in.Heredocs, res.Shell), User: res.User, Dir: curWorkdir}
 			if len(r.Secrets) > 0 || len(r.Caches) > 0 || len(r.Binds) > 0 {
 				if err := flushRuns(); err != nil {
 					return fmt.Errorf("stage %d: run: %w", idx, err)
@@ -518,12 +513,11 @@ func runStage(ctx context.Context, df *parse.Dockerfile, stageRootfs []string, i
 				}
 				mounts = append(mounts, binds.mounts...)
 				opts.progressf("  RUN (mounts) %s", abbrev(r.Cmd))
-				r.Cmd = withCd(r.Cmd)
 				err = opts.timed("RUN (mounts)", func() error {
 					if len(r.Secrets) == 0 {
-						return stageRunner(mounts...).Exec(ctx, rootfs, []string{r.Cmd})
+						return runnerbuild.ExecSteps(ctx, stageRunner(mounts...), rootfs, []runnerbuild.Step{step})
 					}
-					return runWithSecrets(ctx, rootfs, r, opts, stageRunner(mounts...))
+					return runWithSecrets(ctx, rootfs, r, step, opts, stageRunner(mounts...))
 				})
 				binds.release()
 				if err != nil {
@@ -532,7 +526,7 @@ func runStage(ctx context.Context, df *parse.Dockerfile, stageRootfs []string, i
 				continue
 			}
 			opts.progressf("  RUN %s", abbrev(r.Cmd))
-			pendingRuns = append(pendingRuns, withCd(r.Cmd))
+			pendingRuns = append(pendingRuns, step)
 
 		case parse.OpCopy, parse.OpAdd:
 			if err := flushRuns(); err != nil {
