@@ -95,7 +95,7 @@ RUN adduser -D -u 1001 app
 USER app
 WORKDIR /home/app
 RUN echo "${npm_config_cache:-unset} ${GOCACHE:-unset}" > env
-RUN --mount=type=cache,target=/home/app/.npm,uid=1001,gid=1001 touch .npm/written && stat -c '%u:%g %a' .npm > cache-owner
+RUN --mount=type=cache,id=nonroot-own-cache,target=/home/app/.npm,uid=1001,gid=1001 touch .npm/written && stat -c '%u:%g %a' .npm > cache-owner
 `)
 	if err != nil {
 		t.Fatalf("a non-root RUN must write its own uid=1001 cache mount: %v", err)
@@ -105,5 +105,18 @@ RUN --mount=type=cache,target=/home/app/.npm,uid=1001,gid=1001 touch .npm/writte
 	}
 	if got := img.layer["/home/app/cache-owner"]; got.Sum != sum("1001:1001 755\n") {
 		t.Errorf("cache mount owner: %+v, want 1001:1001 755", got)
+	}
+}
+
+func TestBuild_RootRunKeepsTheStandardCachesWhateverItsGroups(t *testing.T) {
+	cache := instructionsCache(t)
+	img, err := buildInContext(t, cache, t.TempDir(), `FROM `+alpineECR+`
+RUN echo "${npm_config_cache:-unset}" > /rootenv
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := img.layer["/rootenv"]; got.Sum != sum("/root/.npm\n") {
+		t.Errorf("root (a member of bin, sys, … in alpine's /etc/group) lost the standard npm cache: %+v", got)
 	}
 }

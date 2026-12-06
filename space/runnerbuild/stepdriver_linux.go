@@ -144,7 +144,7 @@ func runOneStep(plan stepPlan, s Step, root string, stdout, stderr io.Writer) in
 
 func stepEnv(plan stepPlan, id runUser) []string {
 	env := append([]string{}, plan.Env...)
-	if id.root() {
+	if id.uid == 0 {
 		for _, kv := range plan.RootEnv {
 			k, v, _ := strings.Cut(kv, "=")
 			env = setEnv(env, k, v)

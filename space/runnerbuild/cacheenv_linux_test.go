@@ -113,6 +113,10 @@ func TestStepPlan_CacheEnvWinsOverImageEnv(t *testing.T) {
 	if got := envValue(env, "GOMODCACHE"); got != "/root/go/pkg/mod" {
 		t.Errorf("root step: GOMODCACHE = %q, want the mounted cache: the image env must not win\n%v", got, env)
 	}
+	env = stepEnv(plan, runUser{groups: []uint32{1, 2, 3}, home: "/root"})
+	if got := envValue(env, "GOMODCACHE"); got != "/root/go/pkg/mod" {
+		t.Errorf("root in bin, sys, …: GOMODCACHE = %q, want the mounted cache", got)
+	}
 	env = stepEnv(plan, runUser{uid: 1000, gid: 1000, home: "/home/node"})
 	if got := envValue(env, "GOMODCACHE"); got != "/go/pkg/mod" {
 		t.Errorf("non-root step: GOMODCACHE = %q, want the image's own: /root caches are root's\n%v", got, env)
