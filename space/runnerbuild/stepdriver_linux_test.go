@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"syscall"
 	"testing"
 )
 
@@ -79,5 +80,58 @@ func TestRunPlanSteps_ExecFormNeedsNoShellAndKeepsItsStatus(t *testing.T) {
 	}
 	if code, out := runSteps(t, Step{Argv: []string{"no-such-binary"}}); code != 127 || out == "" {
 		t.Fatalf("missing binary: code %d out %q, want 127 and a message", code, out)
+	}
+}
+
+func TestRunPlanSteps_StandardCacheEnvIsForRootOnly(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("switching to a non-root step user needs root")
+	}
+	root := t.TempDir()
+	os.MkdirAll(filepath.Join(root, "etc"), 0o755)
+	os.WriteFile(filepath.Join(root, "etc/passwd"), []byte("root:x:0:0:root:/root:/bin/sh\n"), 0o644)
+	out := filepath.Join(root, "out")
+	os.MkdirAll(out, 0o777)
+	plan := stepPlan{
+		Env:     []string{"PATH=/usr/bin:/bin"},
+		RootEnv: []string{"npm_config_cache=/root/.npm"},
+		Steps: []Step{
+			{Argv: []string{"/bin/sh", "-c", `echo "${npm_config_cache:-unset}" > ` + out + `/root`}},
+			{Argv: []string{"/bin/sh", "-c", `echo "${npm_config_cache:-unset}" > ` + out + `/user`}, User: "4242"},
+		},
+	}
+	var log bytes.Buffer
+	if code := runPlanSteps(plan, root, &log, &log); code != 0 {
+		t.Fatalf("code %d: %s", code, log.String())
+	}
+	for f, want := range map[string]string{"root": "/root/.npm\n", "user": "unset\n"} {
+		if got, _ := os.ReadFile(filepath.Join(out, f)); string(got) != want {
+			t.Errorf("%s step sees npm_config_cache %q, want %q", f, got, want)
+		}
+	}
+}
+
+func TestRunPlanSteps_AppliesMountOwnersBeforeTheSteps(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("chown needs root")
+	}
+	root := t.TempDir()
+	os.MkdirAll(filepath.Join(root, "cache"), 0o755)
+	plan := stepPlan{
+		Env:    []string{"PATH=/usr/bin:/bin"},
+		Owners: []mountOwnership{{Path: "/cache", MountOwner: MountOwner{UID: 1000, GID: 1001, Mode: 0o1770}}},
+		Steps:  []Step{{Argv: []string{"true"}}},
+	}
+	var log bytes.Buffer
+	if code := runPlanSteps(plan, root, &log, &log); code != 0 {
+		t.Fatalf("code %d: %s", code, log.String())
+	}
+	fi, err := os.Stat(filepath.Join(root, "cache"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := fi.Sys().(*syscall.Stat_t)
+	if st.Uid != 1000 || st.Gid != 1001 || fi.Mode().Perm() != 0o770 || fi.Mode()&os.ModeSticky == 0 {
+		t.Fatalf("cache dir %v %d:%d, want drwxrwx--T 1000:1001", fi.Mode(), st.Uid, st.Gid)
 	}
 }

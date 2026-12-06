@@ -355,13 +355,17 @@ func (r RuncStepRunner) stepPlan(steps []Step) stepPlan {
 			env = setEnv(env, k, map[string]string{"HOME": "/root", "TMPDIR": "/tmp"}[k])
 		}
 	}
-	for _, kv := range cacheEnvForMounts(r.CacheMounts) {
-		k, v, _ := strings.Cut(kv, "=")
-		env = setEnv(env, k, v)
+	var owners []mountOwnership
+	for _, m := range r.CacheMounts {
+		if m.Owner != nil {
+			owners = append(owners, mountOwnership{Path: m.Target, MountOwner: *m.Owner})
+		}
 	}
 	return stepPlan{
 		Env:          env,
+		RootEnv:      cacheEnvForMounts(r.CacheMounts),
 		HomeFromUser: !imageSetsHome(r.ImageEnv),
+		Owners:       owners,
 		Steps:        steps,
 		ExitFile:     exitFilePath,
 		Debug:        os.Getenv(StepEnvDebugVar) != "",

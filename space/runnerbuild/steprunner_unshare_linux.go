@@ -72,6 +72,16 @@ type CacheMount struct {
 	Target string // path inside the rootfs (absolute, e.g. /root/go/pkg/mod)
 	// ReadOnly mounts Source read-only, as a RUN --mount=type=bind does.
 	ReadOnly bool
+	// Owner, when set, is applied to Target before the steps run, as the
+	// uid/gid/mode of a RUN --mount=type=cache.
+	Owner *MountOwner
+}
+
+// MountOwner is the uid, gid and mode a mounted dir is given in the container.
+type MountOwner struct {
+	UID  int    `json:"uid"`
+	GID  int    `json:"gid"`
+	Mode uint32 `json:"mode"`
 }
 
 func isFileMount(m CacheMount) bool {

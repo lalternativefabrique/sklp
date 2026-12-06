@@ -87,3 +87,23 @@ RUN /bin/busybox echo "via SHELL" > /via-shell
 		t.Errorf("/via-shell: %+v", img.layer["/via-shell"])
 	}
 }
+
+func TestBuild_NonRootRunUsesItsOwnCaches(t *testing.T) {
+	cache := instructionsCache(t)
+	img, err := buildInContext(t, cache, t.TempDir(), `FROM `+alpineECR+`
+RUN adduser -D -u 1001 app
+USER app
+WORKDIR /home/app
+RUN echo "${npm_config_cache:-unset} ${GOCACHE:-unset}" > env
+RUN --mount=type=cache,target=/home/app/.npm,uid=1001,gid=1001 touch .npm/written && stat -c '%u:%g %a' .npm > cache-owner
+`)
+	if err != nil {
+		t.Fatalf("a non-root RUN must write its own uid=1001 cache mount: %v", err)
+	}
+	if got := img.layer["/home/app/env"]; got.Sum != sum("unset unset\n") {
+		t.Errorf("non-root RUN was pointed at the /root caches: %+v", got)
+	}
+	if got := img.layer["/home/app/cache-owner"]; got.Sum != sum("1001:1001 755\n") {
+		t.Errorf("cache mount owner: %+v, want 1001:1001 755", got)
+	}
+}
