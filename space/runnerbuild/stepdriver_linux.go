@@ -102,16 +102,7 @@ func runOneStep(plan stepPlan, s Step, root string, stdout, stderr io.Writer) in
 		fmt.Fprintf(stderr, "[sklp] build step: USER %s: %v\n", s.User, err)
 		return 1
 	}
-	env := plan.Env
-	if id.root() {
-		for _, kv := range plan.RootEnv {
-			k, v, _ := strings.Cut(kv, "=")
-			env = setEnv(env, k, v)
-		}
-	}
-	if plan.HomeFromUser {
-		env = setEnv(env, "HOME", id.home)
-	}
+	env := stepEnv(plan, id)
 	bin, err := lookPathIn(s.Argv[0], envValue(env, "PATH"))
 	if err != nil {
 		fmt.Fprintf(stderr, "[sklp] build step: %v\n", err)
@@ -149,6 +140,20 @@ func runOneStep(plan stepPlan, s Step, root string, stdout, stderr io.Writer) in
 		fmt.Fprintf(stderr, "[sklp] build step: %v\n", err)
 		return 126
 	}
+}
+
+func stepEnv(plan stepPlan, id runUser) []string {
+	env := append([]string{}, plan.Env...)
+	if id.root() {
+		for _, kv := range plan.RootEnv {
+			k, v, _ := strings.Cut(kv, "=")
+			env = setEnv(env, k, v)
+		}
+	}
+	if plan.HomeFromUser {
+		env = setEnv(env, "HOME", id.home)
+	}
+	return env
 }
 
 func applyOwnership(path string, o MountOwner) error {

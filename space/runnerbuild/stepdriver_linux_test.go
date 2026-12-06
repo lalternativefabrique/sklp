@@ -83,31 +83,22 @@ func TestRunPlanSteps_ExecFormNeedsNoShellAndKeepsItsStatus(t *testing.T) {
 	}
 }
 
-func TestRunPlanSteps_StandardCacheEnvIsForRootOnly(t *testing.T) {
-	if os.Geteuid() != 0 {
-		t.Skip("switching to a non-root step user needs root")
-	}
-	root := t.TempDir()
-	os.MkdirAll(filepath.Join(root, "etc"), 0o755)
-	os.WriteFile(filepath.Join(root, "etc/passwd"), []byte("root:x:0:0:root:/root:/bin/sh\n"), 0o644)
-	out := filepath.Join(root, "out")
-	os.MkdirAll(out, 0o777)
+func TestStepEnv_StandardCacheEnvIsForRootOnly(t *testing.T) {
 	plan := stepPlan{
-		Env:     []string{"PATH=/usr/bin:/bin"},
-		RootEnv: []string{"npm_config_cache=/root/.npm"},
-		Steps: []Step{
-			{Argv: []string{"/bin/sh", "-c", `echo "${npm_config_cache:-unset}" > ` + out + `/root`}},
-			{Argv: []string{"/bin/sh", "-c", `echo "${npm_config_cache:-unset}" > ` + out + `/user`}, User: "4242"},
-		},
+		Env:          []string{"PATH=/usr/bin:/bin", "HOME=/root"},
+		RootEnv:      []string{"npm_config_cache=/root/.npm"},
+		HomeFromUser: true,
 	}
-	var log bytes.Buffer
-	if code := runPlanSteps(plan, root, &log, &log); code != 0 {
-		t.Fatalf("code %d: %s", code, log.String())
+	root := stepEnv(plan, runUser{home: "/root"})
+	if envValue(root, "npm_config_cache") != "/root/.npm" {
+		t.Errorf("root step lost the standard npm cache: %v", root)
 	}
-	for f, want := range map[string]string{"root": "/root/.npm\n", "user": "unset\n"} {
-		if got, _ := os.ReadFile(filepath.Join(out, f)); string(got) != want {
-			t.Errorf("%s step sees npm_config_cache %q, want %q", f, got, want)
-		}
+	user := stepEnv(plan, runUser{uid: 1000, gid: 1000, home: "/home/node"})
+	if envValue(user, "npm_config_cache") != "" || envValue(user, "HOME") != "/home/node" {
+		t.Errorf("non-root step must keep its own HOME and no /root cache: %v", user)
+	}
+	if envValue(plan.Env, "npm_config_cache") != "" {
+		t.Error("stepEnv must not write through to the plan")
 	}
 }
 
