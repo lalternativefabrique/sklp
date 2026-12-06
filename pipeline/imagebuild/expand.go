@@ -13,7 +13,7 @@ type Vars map[string]string
 // actually documents for Dockerfile expansion — not a full shell parameter
 // expansion.
 func Expand(s string, vars Vars) string {
-	return expand(s, vars, nil)
+	return expand(s, vars, nil, false)
 }
 
 // ExpandKnown is Expand for instruction bodies, where a reference to a name the
@@ -26,10 +26,17 @@ func Expand(s string, vars Vars) string {
 // semantics for an unredeclared global ARG — and names outside it are emitted
 // verbatim for the shell to resolve.
 func ExpandKnown(s string, vars Vars, declared map[string]bool) string {
-	return expand(s, vars, declared)
+	return expand(s, vars, declared, false)
 }
 
-func expand(s string, vars Vars, declared map[string]bool) string {
+// ExpandForShell is ExpandKnown for text a shell runs next (RUN and its
+// heredocs): every reference to an undeclared name, ${name:-x} and ${name:+x}
+// included, and $$ are left for that shell.
+func ExpandForShell(s string, vars Vars, declared map[string]bool) string {
+	return expand(s, vars, declared, true)
+}
+
+func expand(s string, vars Vars, declared map[string]bool, forShell bool) string {
 	var b strings.Builder
 	for i := 0; i < len(s); {
 		c := s[i]
@@ -44,9 +51,12 @@ func expand(s string, vars Vars, declared map[string]bool) string {
 			i++
 			continue
 		}
-		// "$$" -> literal "$".
 		if s[i+1] == '$' {
-			b.WriteByte('$')
+			if forShell {
+				b.WriteString("$$")
+			} else {
+				b.WriteByte('$')
+			}
 			i += 2
 			continue
 		}
@@ -59,7 +69,7 @@ func expand(s string, vars Vars, declared map[string]bool) string {
 				continue
 			}
 			expr := s[i+2 : i+2+end]
-			if v, ok := expandBraced(expr, vars, declared); ok {
+			if v, ok := expandBraced(expr, vars, declared, forShell); ok {
 				b.WriteString(v)
 			} else {
 				b.WriteString(s[i : i+2+end+1])
@@ -92,16 +102,22 @@ func expand(s string, vars Vars, declared map[string]bool) string {
 // expandBraced handles the inside of ${...}: a bare name, name:-default, or
 // name:+alt. ok is false when expr is a bare name the Dockerfile never declared,
 // so the caller can re-emit the reference verbatim.
-func expandBraced(expr string, vars Vars, declared map[string]bool) (string, bool) {
+func expandBraced(expr string, vars Vars, declared map[string]bool, forShell bool) (string, bool) {
+	if forShell && declared != nil {
+		name, _, _ := strings.Cut(expr, ":")
+		if !declared[name] {
+			return "", false
+		}
+	}
 	if name, def, ok := strings.Cut(expr, ":-"); ok {
 		if v, set := vars[name]; set && v != "" {
 			return v, true
 		}
-		return expand(def, vars, declared), true
+		return expand(def, vars, declared, forShell), true
 	}
 	if name, alt, ok := strings.Cut(expr, ":+"); ok {
 		if v, set := vars[name]; set && v != "" {
-			return expand(alt, vars, declared), true
+			return expand(alt, vars, declared, forShell), true
 		}
 		return "", true
 	}

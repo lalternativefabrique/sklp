@@ -25,14 +25,14 @@ import (
 	parse "github.com/lalternativefabrique/sklp/pipeline/imagebuild"
 )
 
-func expandHeredocs(docs []parse.Heredoc, vars parse.Vars, declared map[string]bool) []parse.Heredoc {
+func expandHeredocs(docs []parse.Heredoc, vars parse.Vars, declared map[string]bool, expand func(string, parse.Vars, map[string]bool) string) []parse.Heredoc {
 	if len(docs) == 0 {
 		return nil
 	}
 	out := make([]parse.Heredoc, len(docs))
 	for i, d := range docs {
 		if d.Expand {
-			d.Body = parse.ExpandKnown(d.Body, vars, declared)
+			d.Body = expand(d.Body, vars, declared)
 		}
 		out[i] = d
 	}
