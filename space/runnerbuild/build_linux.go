@@ -30,6 +30,7 @@ import (
 	"path/filepath"
 	"sort"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/lalternativefabrique/sklp/pipeline/runnerimage"
@@ -50,6 +51,35 @@ var buildLocks sync.Map // hash (string) -> *sync.Mutex
 func lockForHash(hash string) *sync.Mutex {
 	v, _ := buildLocks.LoadOrStore(hash, &sync.Mutex{})
 	return v.(*sync.Mutex)
+}
+
+// lockAcrossProcesses extends buildLocks to separate sklp processes: two
+// `sklp run` building the same recipe would otherwise each see no sentinel and
+// the second one's removeBuiltRootfs wipes the tree the first is building.
+func lockAcrossProcesses(ctx context.Context, dir string) (func(), error) {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(filepath.Join(dir, buildLockFn), os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return func() { _ = f.Close() }, nil
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) {
+			_ = f.Close()
+			return nil, fmt.Errorf("runnerbuild: lock %s: %w", dir, err)
+		}
+		select {
+		case <-ctx.Done():
+			_ = f.Close()
+			return nil, ctx.Err()
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
 }
 
 // bakeAwareHash folds the baked file set into the recipe hash so a changed bake
@@ -199,6 +229,12 @@ func Build(ctx context.Context, cacheRoot, baseRootfs string, r runnerimage.Runn
 	lock := lockForHash(hash)
 	lock.Lock()
 	defer lock.Unlock()
+	release, err := lockAcrossProcesses(ctx, filepath.Dir(lo.rootfs))
+	if err != nil {
+		res.Unlock()
+		return failed, err
+	}
+	defer release()
 
 	// Cache hit: the recipe already built (by us, just now, or an earlier
 	// call before this lock existed). The rootfs is on disk; return it.

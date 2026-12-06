@@ -14,8 +14,9 @@ import (
 )
 
 const (
-	usageFn = ".usage"
-	lockFn  = ".lock"
+	usageFn     = ".usage"
+	lockFn      = ".lock"
+	buildLockFn = ".build.lock"
 )
 
 // Usage records when a runner rootfs was last handed to a run. The build hash
