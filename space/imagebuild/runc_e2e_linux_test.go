@@ -40,6 +40,7 @@ func TestMain(m *testing.M) {
 	spacenet.MaybeRunWorker()
 	spacenet.MaybeRunAttachHook()
 	MaybeRunLinkScan()
+	runnerbuild.MaybeRunStepDriver()
 	os.Exit(m.Run())
 }
 

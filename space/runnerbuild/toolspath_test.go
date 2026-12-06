@@ -14,7 +14,7 @@ func TestToolsPathDoesNotShadowTheImageToolchain(t *testing.T) {
 	// other broken — which is exactly what happened.
 	for name, exports := range map[string]string{
 		"unshare": defaultStepExports,
-		"runc":    runcStepExports,
+		"runc":    strings.Join(runcStepDefaults, " "),
 	} {
 		t.Run(name, func(t *testing.T) {
 			toolsAt := strings.Index(exports, "/opt/sklp/tools/bin")

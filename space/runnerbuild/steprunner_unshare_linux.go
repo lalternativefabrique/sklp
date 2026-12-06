@@ -484,3 +484,19 @@ func shellQuoteEnv(kv string) string {
 	}
 	return k + "=" + shellSingleQuote(v)
 }
+
+// ExecSteps runs each step as its own chroot'd shell line. A nested user
+// namespace maps uid 0 alone, so a step's USER cannot be honoured here: the
+// step runs as root and says so.
+func (u UnshareStepRunner) ExecSteps(ctx context.Context, rootfsDir string, steps []Step) error {
+	stderr := u.Stderr
+	if stderr == nil {
+		stderr = os.Stderr
+	}
+	for _, s := range steps {
+		if spec := strings.TrimSpace(s.User); spec != "" && spec != "root" && spec != "0" && spec != "0:0" {
+			fmt.Fprintf(stderr, "[sklp] build: USER %s ignored for RUN: this runner maps uid 0 only\n", spec)
+		}
+	}
+	return u.Exec(ctx, rootfsDir, StepLines(steps))
+}

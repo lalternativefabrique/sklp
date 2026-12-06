@@ -6,29 +6,31 @@ import (
 	"compress/gzip"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	parse "github.com/lalternativefabrique/sklp/pipeline/imagebuild"
 )
 
-func TestRunCommand(t *testing.T) {
+func TestRunArgv(t *testing.T) {
 	bash := []string{"/bin/bash", "-c"}
+	sh := []string{"/bin/sh", "-c"}
 	doc := []parse.Heredoc{{Name: "EOF", Body: "echo a\n"}}
 	for _, c := range []struct {
 		name  string
 		cmd   string
 		docs  []parse.Heredoc
 		shell []string
-		want  string
+		want  []string
 	}{
-		{"shell form under the default shell", "echo hi", nil, nil, "echo hi"},
-		{"shell form under SHELL", "echo hi", nil, bash, `'/bin/bash' '-c' 'echo hi'`},
-		{"exec form ignores SHELL", `["echo", "it's"]`, nil, bash, `'echo' 'it'\''s'`},
-		{"heredoc-only runs the body", "<<EOF", doc, nil, "'/bin/sh' '-c' 'echo a\n'"},
-		{"heredoc in a command stays a shell heredoc", "cat <<EOF > /f", doc, nil, "cat <<EOF > /f\necho a\nEOF"},
-		{"heredoc in a command under SHELL", "cat <<EOF", doc, bash, "'/bin/bash' '-c' 'cat <<EOF\necho a\nEOF'"},
+		{"shell form under the default shell", "echo hi", nil, nil, append(sh, "echo hi")},
+		{"shell form under SHELL", "echo hi", nil, bash, append(bash, "echo hi")},
+		{"exec form runs without a shell", `["echo", "it's"]`, nil, bash, []string{"echo", "it's"}},
+		{"heredoc-only runs the body", "<<EOF", doc, nil, append(sh, "echo a\n")},
+		{"heredoc in a command stays a shell heredoc", "cat <<EOF > /f", doc, nil, append(sh, "cat <<EOF > /f\necho a\nEOF")},
+		{"heredoc in a command under SHELL", "cat <<EOF", doc, bash, append(bash, "cat <<EOF\necho a\nEOF")},
 	} {
-		if got := runCommand(c.cmd, c.docs, c.shell); got != c.want {
+		if got := runArgv(c.cmd, c.docs, c.shell); !slices.Equal(got, c.want) {
 			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
 		}
 	}

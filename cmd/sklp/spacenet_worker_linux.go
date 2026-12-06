@@ -5,6 +5,7 @@ package main
 import (
 	"github.com/lalternativefabrique/sklp/space/imagebuild"
 	"github.com/lalternativefabrique/sklp/space/ociproc"
+	"github.com/lalternativefabrique/sklp/space/runnerbuild"
 	"github.com/lalternativefabrique/sklp/space/spacenet"
 )
 
@@ -25,4 +26,5 @@ func maybeRunSpaceNetWorker() {
 	spacenet.MaybeRunAttachHook()
 	ociproc.MaybeRunBlackholeHook()
 	imagebuild.MaybeRunLinkScan()
+	runnerbuild.MaybeRunStepDriver()
 }
