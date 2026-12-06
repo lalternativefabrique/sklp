@@ -494,8 +494,12 @@ func runStage(ctx context.Context, df *parse.Dockerfile, stageRootfs []string, i
 			continue
 		}
 		if in.Op != parse.OpEntrypoint && in.Op != parse.OpCmd {
-			in.Args = parse.ExpandKnown(in.Args, vars, declared)
-			in.Heredocs = expandHeredocs(in.Heredocs, vars, declared)
+			expand := parse.ExpandKnown
+			if in.Op == parse.OpRun {
+				expand = parse.ExpandForShell
+			}
+			in.Args = expand(in.Args, vars, declared)
+			in.Heredocs = expandHeredocs(in.Heredocs, vars, declared, expand)
 		}
 		switch in.Op {
 		case parse.OpRun:
@@ -969,7 +973,13 @@ func copyTreeFiltered(fs stageFS, src, dst, ctxRoot string, ig *parse.Ignorer, s
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(stage)
+	dirModes := map[string]os.FileMode{}
+	defer func() {
+		for dir := range dirModes {
+			_ = os.Chmod(dir, 0o700)
+		}
+		_ = os.RemoveAll(stage)
+	}()
 	err = filepath.WalkDir(src, func(p string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -988,7 +998,8 @@ func copyTreeFiltered(fs stageFS, src, dst, ctxRoot string, ig *parse.Ignorer, s
 			if e != nil {
 				return e
 			}
-			return os.MkdirAll(target, info.Mode().Perm()|0o700)
+			dirModes[target] = info.Mode() & (os.ModePerm | os.ModeSetgid | os.ModeSticky)
+			return os.MkdirAll(target, 0o700)
 		}
 		out, e := exec.Command("cp", "-a", p, target).CombinedOutput()
 		if e != nil {
@@ -998,6 +1009,11 @@ func copyTreeFiltered(fs stageFS, src, dst, ctxRoot string, ig *parse.Ignorer, s
 	})
 	if err != nil {
 		return err
+	}
+	for dir, mode := range dirModes {
+		if err := os.Chmod(dir, mode); err != nil {
+			return err
+		}
 	}
 	return fs.cpA(stage+"/.", dst)
 }
