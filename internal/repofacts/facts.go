@@ -53,6 +53,8 @@ type RepoFacts struct {
 	// to parse reliably and are usually called from the root one.
 	Makefile *MakefileFacts `json:"makefile,omitempty"`
 
+	TaskRunners []TaskRunnerFacts `json:"task_runners,omitempty"`
+
 	// Registry, when non-empty, is the best-effort container registry
 	// the repo seems to publish to (e.g. rg.fr-par.scw.cloud/bakery,
 	// ghcr.io/myorg). Source-of-truth precedence: Makefile REGISTRY

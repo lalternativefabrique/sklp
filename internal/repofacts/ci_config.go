@@ -63,6 +63,14 @@ func CIConfig(f *RepoFacts) (yaml string, notes []string) {
 	// Stable order by scope name so output is reproducible.
 	sort.Slice(mods, func(i, j int) bool { return mods[i].scope < mods[j].scope })
 
+	if steps, runnerNotes := runnerCISteps(f.TaskRunners); len(steps) > 0 {
+		b.WriteString("\nsteps:\n")
+		for _, s := range steps {
+			b.WriteString(s)
+		}
+		return b.String(), append(notes, runnerNotes...)
+	}
+
 	if len(mods) == 0 {
 		notes = append(notes, "no buildable modules detected — add a test step by hand")
 		b.WriteString("\nsteps:\n  - name: test\n    run: echo 'add your test command' && false\n")
@@ -138,6 +146,8 @@ func ciSteps(lang LanguageFacts, m ModuleFacts, scope, name string) []string {
 		add([]string{"rust"}, fmt.Sprintf("cd %s && cargo test", dir))
 	case "python":
 		add([]string{"python"}, fmt.Sprintf("cd %s && python -m pytest", dir))
+	case "deno":
+		add([]string{"deno"}, fmt.Sprintf("cd %s && deno test", dir))
 	default:
 		// Unknown language: no deterministic command we'd trust.
 	}
@@ -217,4 +227,27 @@ func scopeGlobs(path string) []string {
 		return []string{"**"}
 	}
 	return []string{path + "/**"}
+}
+
+func runnerCISteps(runners []TaskRunnerFacts) (steps, notes []string) {
+	r, targets := pickRunner(runners, []string{"ci"})
+	if len(targets) == 0 {
+		r, targets = pickRunner(runners, ciTargetOrder)
+	}
+	for _, t := range targets {
+		var b strings.Builder
+		fmt.Fprintf(&b, "  - name: %s\n", t)
+		if tools := r.Tools(); len(tools) > 0 {
+			fmt.Fprintf(&b, "    tools: [%s]\n", strings.Join(tools, ", "))
+		}
+		fmt.Fprintf(&b, "    run: %s\n", r.Command(t))
+		steps = append(steps, b.String())
+	}
+	if len(steps) > 0 {
+		notes = append(notes, fmt.Sprintf("steps reuse the targets of %s; they run on every change, add scopes to run them only where files changed", r.Path))
+		if tool, _, _ := strings.Cut(r.Tool, ":"); tool == "just" || tool == "task" || tool == "mise" {
+			notes = append(notes, tool+" must be installed in the runner: add it to .sklp/space.yaml")
+		}
+	}
+	return steps, notes
 }
