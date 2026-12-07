@@ -62,7 +62,7 @@ func buildInContext(t *testing.T, cache, contextDir, dockerfile string) (builtIm
 	t.Cleanup(func() { removeBuildDir(t, work) })
 	runner := runnerbuild.RuncStepRunner{CacheRoot: cache, SlirpBin: slirp, Stdout: os.Stderr, Stderr: os.Stderr}
 	var progress strings.Builder
-	res, err := Build(context.Background(), cache, filepath.Join(work, "stages"), df, Options{ContextDir: contextDir, CacheDir: filepath.Join(cache, "runcache"), Progress: &progress}, runner)
+	res, err := Build(context.Background(), cache, filepath.Join(work, "stages"), df, Options{ContextDir: contextDir, CacheDir: filepath.Join(cache, "runcache"), NoStepCache: true, Progress: &progress}, runner)
 	if err != nil {
 		return builtImage{}, fmt.Errorf("build: %w\n%s", err, progress.String())
 	}
