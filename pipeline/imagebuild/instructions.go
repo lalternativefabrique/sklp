@@ -79,10 +79,14 @@ type BindMount struct {
 }
 
 // CacheMount is a RUN --mount=type=cache request: a dir kept across builds and
-// never part of the image. ID names the cache, the target when unset.
+// never part of the image. ID names the cache, the target when unset. UID, GID
+// and Mode own the cache dir, root and 0755 unless the mount sets them.
 type CacheMount struct {
 	ID     string
 	Target string
+	UID    int
+	GID    int
+	Mode   uint32
 }
 
 // SecretMount is a RUN --mount=type=secret request. ID is the secret name the
@@ -129,6 +133,7 @@ func parseMount(spec string) (any, error) {
 	var m SecretMount
 	var typ, source, from string
 	rw := false
+	cache := CacheMount{Mode: 0o755}
 	for _, kv := range strings.Split(spec, ",") {
 		k, v, _ := strings.Cut(kv, "=")
 		switch k {
@@ -146,7 +151,23 @@ func parseMount(spec string) (any, error) {
 			rw = v == "" || v == "true"
 		case "ro", "readonly":
 			rw = v == "false"
-		case "required", "mode", "uid", "gid", "sharing", "env":
+		case "uid", "gid":
+			n, err := strconv.ParseUint(v, 10, 31)
+			if err != nil {
+				return nil, fmt.Errorf("RUN --mount %s=%q: not a number", k, v)
+			}
+			if k == "uid" {
+				cache.UID = int(n)
+			} else {
+				cache.GID = int(n)
+			}
+		case "mode":
+			n, err := strconv.ParseUint(v, 8, 32)
+			if err != nil || n > 0o7777 {
+				return nil, fmt.Errorf("RUN --mount mode=%q: not an octal file mode", v)
+			}
+			cache.Mode = uint32(n)
+		case "required", "sharing", "env":
 		}
 	}
 	switch typ {
@@ -154,11 +175,11 @@ func parseMount(spec string) (any, error) {
 		if m.Target == "" {
 			return nil, fmt.Errorf("RUN --mount=type=cache needs a target")
 		}
-		id := m.ID
-		if id == "" {
-			id = m.Target
+		cache.ID, cache.Target = m.ID, m.Target
+		if cache.ID == "" {
+			cache.ID = m.Target
 		}
-		return CacheMount{ID: id, Target: m.Target}, nil
+		return cache, nil
 	case "", "bind":
 		if m.Target == "" {
 			return nil, fmt.Errorf("RUN --mount=type=bind needs a target")

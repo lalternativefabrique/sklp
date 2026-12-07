@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"syscall"
 	"testing"
 )
 
@@ -79,5 +80,49 @@ func TestRunPlanSteps_ExecFormNeedsNoShellAndKeepsItsStatus(t *testing.T) {
 	}
 	if code, out := runSteps(t, Step{Argv: []string{"no-such-binary"}}); code != 127 || out == "" {
 		t.Fatalf("missing binary: code %d out %q, want 127 and a message", code, out)
+	}
+}
+
+func TestStepEnv_StandardCacheEnvIsForRootOnly(t *testing.T) {
+	plan := stepPlan{
+		Env:          []string{"PATH=/usr/bin:/bin", "HOME=/root"},
+		RootEnv:      []string{"npm_config_cache=/root/.npm"},
+		HomeFromUser: true,
+	}
+	root := stepEnv(plan, runUser{home: "/root"})
+	if envValue(root, "npm_config_cache") != "/root/.npm" {
+		t.Errorf("root step lost the standard npm cache: %v", root)
+	}
+	user := stepEnv(plan, runUser{uid: 1000, gid: 1000, home: "/home/node"})
+	if envValue(user, "npm_config_cache") != "" || envValue(user, "HOME") != "/home/node" {
+		t.Errorf("non-root step must keep its own HOME and no /root cache: %v", user)
+	}
+	if envValue(plan.Env, "npm_config_cache") != "" {
+		t.Error("stepEnv must not write through to the plan")
+	}
+}
+
+func TestRunPlanSteps_AppliesMountOwnersBeforeTheSteps(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("chown needs root")
+	}
+	root := t.TempDir()
+	os.MkdirAll(filepath.Join(root, "cache"), 0o755)
+	plan := stepPlan{
+		Env:    []string{"PATH=/usr/bin:/bin"},
+		Owners: []mountOwnership{{Path: "/cache", MountOwner: MountOwner{UID: 1000, GID: 1001, Mode: 0o1770}}},
+		Steps:  []Step{{Argv: []string{"true"}}},
+	}
+	var log bytes.Buffer
+	if code := runPlanSteps(plan, root, &log, &log); code != 0 {
+		t.Fatalf("code %d: %s", code, log.String())
+	}
+	fi, err := os.Stat(filepath.Join(root, "cache"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := fi.Sys().(*syscall.Stat_t)
+	if st.Uid != 1000 || st.Gid != 1001 || fi.Mode().Perm() != 0o770 || fi.Mode()&os.ModeSticky == 0 {
+		t.Fatalf("cache dir %v %d:%d, want drwxrwx--T 1000:1001", fi.Mode(), st.Uid, st.Gid)
 	}
 }

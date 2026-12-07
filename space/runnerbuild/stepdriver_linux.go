@@ -19,13 +19,23 @@ const stepPlanEnv = "SKLP_BUILD_STEP_PLAN"
 
 // stepPlan is what the driver reads inside the step container. Env is the
 // environment every step starts from; HomeFromUser means no one set HOME, so a
-// step run as a user gets that user's home directory, as with Docker.
+// step run as a user gets that user's home directory, as with Docker. RootEnv
+// points the toolchains at the standard caches under /root: only a root step
+// gets it, any other user keeps the defaults its own HOME gives. Owners are
+// applied, as root, before the first step.
 type stepPlan struct {
-	Env          []string `json:"env"`
-	HomeFromUser bool     `json:"home_from_user,omitempty"`
-	Steps        []Step   `json:"steps"`
-	ExitFile     string   `json:"exit_file"`
-	Debug        bool     `json:"debug,omitempty"`
+	Env          []string         `json:"env"`
+	RootEnv      []string         `json:"root_env,omitempty"`
+	HomeFromUser bool             `json:"home_from_user,omitempty"`
+	Owners       []mountOwnership `json:"owners,omitempty"`
+	Steps        []Step           `json:"steps"`
+	ExitFile     string           `json:"exit_file"`
+	Debug        bool             `json:"debug,omitempty"`
+}
+
+type mountOwnership struct {
+	Path string `json:"path"`
+	MountOwner
 }
 
 // MaybeRunStepDriver turns this process into the build step driver when the
@@ -65,6 +75,12 @@ func runStepDriver(planPath string, stdout, stderr io.Writer) int {
 // fails, returning its status. root is where /etc/passwd and /etc/group are
 // read, "/" inside the container.
 func runPlanSteps(plan stepPlan, root string, stdout, stderr io.Writer) int {
+	for _, o := range plan.Owners {
+		if err := applyOwnership(filepath.Join(root, o.Path), o.MountOwner); err != nil {
+			fmt.Fprintf(stderr, "[sklp] build step: cache mount %s: %v\n", o.Path, err)
+			return 1
+		}
+	}
 	for _, s := range plan.Steps {
 		if plan.Debug {
 			runDebugStep(plan.Env, s.Dir, stdout, stderr)
@@ -86,10 +102,7 @@ func runOneStep(plan stepPlan, s Step, root string, stdout, stderr io.Writer) in
 		fmt.Fprintf(stderr, "[sklp] build step: USER %s: %v\n", s.User, err)
 		return 1
 	}
-	env := plan.Env
-	if plan.HomeFromUser {
-		env = setEnv(env, "HOME", id.home)
-	}
+	env := stepEnv(plan, id)
 	bin, err := lookPathIn(s.Argv[0], envValue(env, "PATH"))
 	if err != nil {
 		fmt.Fprintf(stderr, "[sklp] build step: %v\n", err)
@@ -127,6 +140,41 @@ func runOneStep(plan stepPlan, s Step, root string, stdout, stderr io.Writer) in
 		fmt.Fprintf(stderr, "[sklp] build step: %v\n", err)
 		return 126
 	}
+}
+
+func stepEnv(plan stepPlan, id runUser) []string {
+	env := append([]string{}, plan.Env...)
+	if id.uid == 0 {
+		for _, kv := range plan.RootEnv {
+			k, v, _ := strings.Cut(kv, "=")
+			env = setEnv(env, k, v)
+		}
+	}
+	if plan.HomeFromUser {
+		env = setEnv(env, "HOME", id.home)
+	}
+	return env
+}
+
+func applyOwnership(path string, o MountOwner) error {
+	if err := os.Chown(path, o.UID, o.GID); err != nil {
+		return err
+	}
+	return os.Chmod(path, os.FileMode(o.Mode)&os.ModePerm|unixModeBits(o.Mode))
+}
+
+func unixModeBits(mode uint32) os.FileMode {
+	var m os.FileMode
+	if mode&syscall.S_ISUID != 0 {
+		m |= os.ModeSetuid
+	}
+	if mode&syscall.S_ISGID != 0 {
+		m |= os.ModeSetgid
+	}
+	if mode&syscall.S_ISVTX != 0 {
+		m |= os.ModeSticky
+	}
+	return m
 }
 
 func runDebugStep(env []string, dir string, stdout, stderr io.Writer) {

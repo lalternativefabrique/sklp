@@ -42,7 +42,7 @@ func TestParseRun_CacheMounts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []CacheMount{{ID: "/root/.cargo/registry", Target: "/root/.cargo/registry"}, {ID: "pip", Target: "/root/.cache/pip"}}
+	want := []CacheMount{{ID: "/root/.cargo/registry", Target: "/root/.cargo/registry", Mode: 0o755}, {ID: "pip", Target: "/root/.cache/pip", Mode: 0o755}}
 	if !reflect.DeepEqual(r.Caches, want) || len(r.Secrets) != 1 || r.Cmd != "cargo build" {
 		t.Fatalf("parsed %+v", r)
 	}
@@ -51,6 +51,22 @@ func TestParseRun_CacheMounts(t *testing.T) {
 	}
 	if _, err := ParseRun("--mount=type=cache,id=x true"); err == nil {
 		t.Error("a cache mount without target must fail")
+	}
+}
+
+func TestParseRun_CacheMountOwner(t *testing.T) {
+	r, err := ParseRun("--mount=type=cache,target=/home/node/.npm,uid=1000,gid=1000,mode=0700 npm ci")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []CacheMount{{ID: "/home/node/.npm", Target: "/home/node/.npm", UID: 1000, GID: 1000, Mode: 0o700}}
+	if !reflect.DeepEqual(r.Caches, want) {
+		t.Fatalf("parsed %+v, want %+v", r.Caches, want)
+	}
+	for _, bad := range []string{"uid=node", "gid=-1", "mode=0999", "mode=17777"} {
+		if _, err := ParseRun("--mount=type=cache,target=/c," + bad + " true"); err == nil {
+			t.Errorf("%s must be refused", bad)
+		}
 	}
 }
 

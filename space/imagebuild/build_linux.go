@@ -1059,7 +1059,11 @@ func runCacheMounts(root string, caches []parse.CacheMount) ([]runnerbuild.Cache
 		if err := os.MkdirAll(src, 0o755); err != nil {
 			return nil, err
 		}
-		out = append(out, runnerbuild.CacheMount{Source: src, Target: filepath.Clean(c.Target)})
+		out = append(out, runnerbuild.CacheMount{
+			Source: src,
+			Target: filepath.Clean(c.Target),
+			Owner:  &runnerbuild.MountOwner{UID: c.UID, GID: c.GID, Mode: c.Mode},
+		})
 	}
 	return out, nil
 }
