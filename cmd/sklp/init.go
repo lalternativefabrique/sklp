@@ -49,7 +49,7 @@ func initCommand() cli.Command {
 			{Name: "yes", Type: cli.BoolFlag, Usage: "non-interactive: skip the agent prompt and write the deterministic baseline"},
 			{Name: "agent", Type: cli.StringFlag, Usage: "skip detection and install skills for this assistant (claude|cursor|codex|vibe|zed|cline); 'none' forces the deterministic baseline"},
 			{Name: "no-run", Type: cli.BoolFlag, Usage: "install skills but do NOT hand off to the agent; just print how to run them"},
-			{Name: "only", Type: cli.StringFlag, Usage: "with the deterministic baseline: write only this contract; 'dev' writes <stack>/dev.yaml alone, with no space.yaml and no CI draft"},
+			{Name: "only", Type: cli.StringFlag, Usage: "with the deterministic baseline: write only what this use needs; 'dev' writes the space recipe and <stack>/dev.yaml, with no CI draft"},
 			{Name: "ascii", Type: cli.BoolFlag, Usage: "use ASCII fallback glyphs instead of UTF-8 symbols"},
 			{Name: "from", Type: cli.StringFlag, Usage: "only import an existing setup into .sklp and list the manual actions left: 'compose' (compose.yaml / docker-compose.yml) or 'k8s' (Kubernetes manifests or kustomizations)"},
 			{Name: "to", Type: cli.StringFlag, Usage: "what the import writes: 'dev' (<stack>/dev.yaml, compose + its override; the compose default) or 'deploy' (the production <stack>/deploy.yaml; compose + compose.prod.yaml, and the only target of k8s)"},
@@ -366,14 +366,11 @@ func writeBaseline(repoAbs, stack string, devOnly, force bool, rep reporter.Repo
 		notes []string
 		draft bool
 	}
-	var arts []artifact
+	configYAML, configNotes := repofacts.RunnerConfig(facts)
+	arts := []artifact{{rel: filepath.Join(".sklp", "space.yaml"), yaml: configYAML, notes: configNotes}}
 	if !devOnly {
-		configYAML, configNotes := repofacts.RunnerConfig(facts)
 		ciYAML, ciNotes := repofacts.CIConfig(facts)
-		arts = append(arts,
-			artifact{rel: filepath.Join(".sklp", "space.yaml"), yaml: configYAML, notes: configNotes},
-			artifact{rel: filepath.Join(".sklp", "pipelines", "ci.yaml.draft"), yaml: ciYAML, notes: ciNotes, draft: true},
-		)
+		arts = append(arts, artifact{rel: filepath.Join(".sklp", "pipelines", "ci.yaml.draft"), yaml: ciYAML, notes: ciNotes, draft: true})
 	}
 	imp, err := importCompose(repoAbs, stack, force)
 	if err != nil {

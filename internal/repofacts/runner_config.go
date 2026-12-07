@@ -91,15 +91,10 @@ func runnerToolchain(f *RepoFacts) map[string]string {
 			}
 		case "node":
 			nodeVer := strings.TrimPrefix(l.ToolchainVersion, "v")
-			// A package manager (pnpm/yarn/bun) is useless without node.
-			// If one was detected but no node version, fall back to "lts"
-			// (the runner resolves it) rather than emitting a broken config.
-			if nodeVer == "" && (l.PackageManager == "pnpm" || l.PackageManager == "yarn" || l.PackageManager == "bun") {
+			if nodeVer == "" {
 				nodeVer = "lts"
 			}
-			if nodeVer != "" {
-				out["node"] = nodeVer
-			}
+			out["node"] = nodeVer
 			// the node package manager is itself a baked tool; pin its
 			// version when the repo declared one, else "latest".
 			switch l.PackageManager {

@@ -41,6 +41,14 @@ func DevConfig(root string) (yaml string, notes []string) {
 		apps = []SuggestedService{svc}
 	}
 
+	install, hasInstall := nodeInstallService(facts)
+	if hasInstall && len(apps) > 0 {
+		for i := range apps {
+			apps[i].DependsOn = append(apps[i].DependsOn, install.Name)
+			sort.Strings(apps[i].DependsOn)
+		}
+	}
+
 	// Determine the dependency anchor every app service should wait on:
 	// migrate (if present) else the single infra service (if unambiguous).
 	var anchor string
@@ -81,6 +89,11 @@ func DevConfig(root string) (yaml string, notes []string) {
 		wrote++
 	}
 
+	if hasInstall && len(apps) > 0 {
+		writeDevServiceOneshot(&b, install)
+		wrote++
+	}
+
 	// App services, each anchored to migrate/infra when one exists.
 	for _, s := range apps {
 		if anchor != "" && !contains(s.DependsOn, anchor) && s.Name != anchor {
@@ -109,12 +122,8 @@ func writeDevService(b *strings.Builder, s SuggestedService) {
 	if s.Workdir != "" {
 		fmt.Fprintf(b, "    workdir: %s\n", s.Workdir)
 	}
-	if len(s.Ports) > 0 {
-		quoted := make([]string, len(s.Ports))
-		for i, p := range s.Ports {
-			quoted[i] = fmt.Sprintf("%q", p)
-		}
-		fmt.Fprintf(b, "    ports: [%s]\n", strings.Join(quoted, ", "))
+	if s.Port > 0 {
+		fmt.Fprintf(b, "    port: %d\n", s.Port)
 	}
 	writeDependsOn(b, s.DependsOn)
 	if s.Optional {
@@ -217,4 +226,27 @@ func withoutService(in []SuggestedService, name string) []SuggestedService {
 		}
 	}
 	return out
+}
+
+// nodeInstallService installs a Node project's dependencies before its
+// services start: a fresh clone or worktree has no node_modules.
+func nodeInstallService(facts *RepoFacts) (SuggestedService, bool) {
+	if facts == nil {
+		return SuggestedService{}, false
+	}
+	for _, l := range facts.Languages {
+		if l.Lang != "node" {
+			continue
+		}
+		run := map[string]string{
+			"pnpm": "pnpm install --frozen-lockfile",
+			"yarn": "yarn install --frozen-lockfile",
+			"bun":  "bun install --frozen-lockfile",
+		}[l.PackageManager]
+		if run == "" {
+			run = "npm install --no-audit --no-fund"
+		}
+		return SuggestedService{Name: "install", Run: run, Workdir: "."}, true
+	}
+	return SuggestedService{}, false
 }
