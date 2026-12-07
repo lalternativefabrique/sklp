@@ -58,6 +58,12 @@ func Scan(repoPath string) (*RepoFacts, error) {
 			facts.Languages = append(facts.Languages, *lf)
 		}
 	}
+	declared := declaredToolVersions(abs)
+	for i := range facts.Languages {
+		if facts.Languages[i].ToolchainVersion == "" {
+			facts.Languages[i].ToolchainVersion = declared[facts.Languages[i].Lang]
+		}
+	}
 	sort.Slice(facts.Languages, func(i, j int) bool {
 		return facts.Languages[i].Lang < facts.Languages[j].Lang
 	})

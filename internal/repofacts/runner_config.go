@@ -2,6 +2,8 @@ package repofacts
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 )
@@ -127,6 +129,9 @@ func runnerPackages(f *RepoFacts) []string {
 	if f.Makefile != nil {
 		pkgs = append(pkgs, "make")
 	}
+	if hasLang(f, "node") {
+		pkgs = append(pkgs, "libatomic1")
+	}
 	// PHP commonly needs these; only add when php is present.
 	if hasLang(f, "php") {
 		pkgs = append(pkgs, "unzip", "libonig-dev", "libzip-dev")
@@ -148,19 +153,11 @@ func runnerGoTools(f *RepoFacts) (tools []string, notes []string) {
 	if f.APIContracts.Tools.Swag {
 		tools = append(tools, "github.com/swaggo/swag/cmd/swag@latest")
 	}
-	// Makefile / CI hints frequently reveal lint + test tooling.
-	mk := ""
-	if f.Makefile != nil {
-		mk = strings.ToLower(strings.Join(f.Makefile.Targets, " "))
-	}
-	hintBlob := mk
-	if strings.Contains(hintBlob, "lint") || len(f.CIHints.GitHubActions) > 0 {
-		// golangci-lint is the de-facto Go linter; emit it when a lint
-		// target or any CI workflow exists.
-		tools = appendUnique(tools, "github.com/golangci/golangci-lint/cmd/golangci-lint@latest")
+	if usesGolangciLint(f) {
+		tools = appendUnique(tools, "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2")
 	}
 	if len(tools) > 0 {
-		notes = append(notes, "go_tools: pinned to @latest — replace with the exact versions your CI expects.")
+		notes = append(notes, "go_tools: pinned to a major version — replace with the exact versions your CI expects.")
 	}
 	return tools, notes
 }
@@ -199,4 +196,23 @@ func appendUnique(s []string, v string) []string {
 		}
 	}
 	return append(s, v)
+}
+
+func usesGolangciLint(f *RepoFacts) bool {
+	for _, name := range []string{".golangci.yml", ".golangci.yaml", ".golangci.toml", ".golangci.json"} {
+		if isFile(filepath.Join(f.Root, name)) {
+			return true
+		}
+	}
+	files := append([]string{}, f.CIHints.GitHubActions...)
+	files = append(files, f.CIHints.GitLabCI...)
+	for _, r := range f.TaskRunners {
+		files = append(files, r.Path)
+	}
+	for _, name := range files {
+		if raw, err := os.ReadFile(filepath.Join(f.Root, name)); err == nil && strings.Contains(string(raw), "golangci-lint") {
+			return true
+		}
+	}
+	return false
 }
