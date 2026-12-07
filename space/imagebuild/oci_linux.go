@@ -17,6 +17,7 @@ import (
 	"time"
 
 	parse "github.com/lalternativefabrique/sklp/pipeline/imagebuild"
+	"github.com/lalternativefabrique/sklp/space"
 	"github.com/lalternativefabrique/sklp/space/platform"
 	"github.com/lalternativefabrique/sklp/space/runnerbuild"
 	digest "github.com/opencontainers/go-digest"
@@ -29,19 +30,23 @@ import (
 type Image struct {
 	LayoutDir  string             // an OCI image layout (oci-layout + index.json + blobs/)
 	Manifest   ocispec.Descriptor // the image manifest descriptor
-	DiffID     digest.Digest      // the single layer's uncompressed digest (config rootfs)
+	DiffID     digest.Digest      // the built layer's uncompressed digest (config rootfs)
 	ConfigJSON []byte             // the image config (for inspection/tests)
+	// BaseLayers counts the base image layers reused as they are under the
+	// built one; 0 when the image is a single layer.
+	BaseLayers int
+	// SingleLayerReason says why an image built on a registry base could not
+	// reuse its layers and was exported as one.
+	SingleLayerReason string
 }
 
-// ExportImage turns a built final rootfs into a single-layer OCI image written
-// as an image layout under layoutDir. One layer keeps it simple and valid: the
-// whole final rootfs is the layer (tar), gzip-compressed; its config carries the
-// ENV/WORKDIR/USER/ENTRYPOINT/CMD/EXPOSE gathered during the build. The result
-// is a standard OCI layout a registry pusher (or `oci:` consumer) accepts.
-//
-// A single squashed layer is intentional: the project images are small runtime
-// images and we don't need BuildKit's per-instruction layer cache here — the
-// recipe-hash cache covers rebuild avoidance upstream.
+// ExportImage writes the built image as an OCI image layout under layoutDir.
+// An image whose final stage starts from a registry image keeps that image's
+// layers as they are and adds one layer with what the build changed, so a push
+// sends and a pull fetches only that layer once the base is there. Otherwise,
+// or when the base layers cannot be had, the whole final rootfs is one layer.
+// The config carries the ENV/WORKDIR/USER/ENTRYPOINT/CMD/EXPOSE gathered
+// during the build.
 func ExportImage(ctx context.Context, res Result, layoutDir string) (Image, error) {
 	target := res.Platform
 	if target.IsZero() {
@@ -52,16 +57,27 @@ func ExportImage(ctx context.Context, res Result, layoutDir string) (Image, erro
 		return Image{}, err
 	}
 
-	// 1. Layer: tar the whole final rootfs, gzip it, capturing BOTH the
-	//    compressed digest (the layer blob name) and the uncompressed digest
-	//    (the diff_id the config references).
-	layerDesc, diffID, err := writeLayerBlob(ctx, res, blobs)
-	if err != nil {
-		return Image{}, fmt.Errorf("write layer: %w", err)
+	var base space.BaseLayers
+	var layerDesc ocispec.Descriptor
+	var diffID digest.Digest
+	var singleReason string
+	if res.base.rootfs != "" {
+		var err error
+		base, layerDesc, diffID, err = writeLayeredImage(ctx, res, blobs)
+		if err != nil {
+			singleReason = err.Error()
+			base = space.BaseLayers{}
+		}
+	}
+	if base.Layers == nil {
+		var err error
+		layerDesc, diffID, err = writeLayerBlob(blobs, func(w io.Writer) error { return tarLayer(ctx, res, w) })
+		if err != nil {
+			return Image{}, fmt.Errorf("write layer: %w", err)
+		}
 	}
 
-	// 2. Config: the OCI image config JSON, referencing the single diff_id.
-	cfg := buildImageConfig(res, target, diffID)
+	cfg := buildImageConfig(res, target, append(append([]digest.Digest{}, base.DiffIDs...), diffID), base.History)
 	configJSON, err := json.Marshal(cfg)
 	if err != nil {
 		return Image{}, err
@@ -76,7 +92,7 @@ func ExportImage(ctx context.Context, res Result, layoutDir string) (Image, erro
 		Versioned: specs.Versioned{SchemaVersion: 2},
 		MediaType: ocispec.MediaTypeImageManifest,
 		Config:    configDesc,
-		Layers:    []ocispec.Descriptor{layerDesc},
+		Layers:    append(append([]ocispec.Descriptor{}, base.Layers...), layerDesc),
 	}
 	manifestJSON, err := json.Marshal(manifest)
 	if err != nil {
@@ -107,18 +123,65 @@ func ExportImage(ctx context.Context, res Result, layoutDir string) (Image, erro
 	}
 
 	return Image{
-		LayoutDir:  layoutDir,
-		Manifest:   manifestDesc,
-		DiffID:     diffID,
-		ConfigJSON: configJSON,
+		LayoutDir:         layoutDir,
+		Manifest:          manifestDesc,
+		DiffID:            diffID,
+		ConfigJSON:        configJSON,
+		BaseLayers:        len(base.Layers),
+		SingleLayerReason: singleReason,
 	}, nil
+}
+
+// writeLayeredImage links the base image layers into blobs and writes the
+// layer of what the build changed on top of them.
+func writeLayeredImage(ctx context.Context, res Result, blobs string) (space.BaseLayers, ocispec.Descriptor, digest.Digest, error) {
+	base, err := space.LinkBaseLayers(ctx, res.base.cacheRoot, res.base.ref, res.base.rootfs, blobs)
+	if err != nil {
+		return space.BaseLayers{}, ocispec.Descriptor{}, "", err
+	}
+	desc, diffID, err := writeLayerBlob(blobs, func(w io.Writer) error { return deltaLayer(ctx, res, w) })
+	if err != nil {
+		return space.BaseLayers{}, ocispec.Descriptor{}, "", err
+	}
+	return base, desc, diffID, nil
+}
+
+func deltaLayer(ctx context.Context, res Result, dst io.Writer) error {
+	merged, layers := res.merged, res.layers
+	if len(layers) < 2 {
+		merged, layers = res.Rootfs, []string{res.Rootfs}
+	}
+	scanned, err := linkGroups(ctx, res.holder, merged, layers)
+	if err != nil {
+		return err
+	}
+	groups := make(map[string]string, len(scanned))
+	for p, key := range scanned {
+		groups[strings.TrimPrefix(p, "./")] = key
+	}
+	pr, pw := io.Pipe()
+	done := make(chan error, 1)
+	go func() {
+		err := completeLinkGroups(pr, dst, groups)
+		if err == nil {
+			_, err = io.Copy(io.Discard, pr)
+		}
+		pr.CloseWithError(err)
+		done <- err
+	}()
+	err = layerDiff(ctx, res.holder, res.base.rootfs, res.Rootfs, pw)
+	pw.CloseWithError(err)
+	if rerr := <-done; rerr != nil {
+		return fmt.Errorf("relink hardlinks: %w", rerr)
+	}
+	return err
 }
 
 func tarLayer(ctx context.Context, res Result, dst io.Writer) error {
 	if res.holder == nil || len(res.layers) < 2 {
 		return tarRootfsInUserns(ctx, res.holder, res.Rootfs, dst)
 	}
-	groups, err := res.holder.linkGroups(ctx, res.merged, res.layers)
+	groups, err := linkGroups(ctx, res.holder, res.merged, res.layers)
 	if err != nil {
 		return err
 	}
@@ -151,7 +214,7 @@ func tarLayer(ctx context.Context, res Result, dst io.Writer) error {
 // The tar runs inside a user namespace with the same uid mapping the RUN steps
 // used, so files chowned to mapped subuid ranges (e.g. apt cache dirs written
 // as container-root) are readable.
-func writeLayerBlob(ctx context.Context, res Result, blobs string) (ocispec.Descriptor, digest.Digest, error) {
+func writeLayerBlob(blobs string, writeTar func(io.Writer) error) (ocispec.Descriptor, digest.Digest, error) {
 	tmp, err := os.CreateTemp(blobs, "layer-*.tmp")
 	if err != nil {
 		return ocispec.Descriptor{}, "", err
@@ -166,7 +229,7 @@ func writeLayerBlob(ctx context.Context, res Result, blobs string) (ocispec.Desc
 	diffDigester := sha256.New()
 	tarDest := io.MultiWriter(gzw, diffDigester)
 
-	if err := tarLayer(ctx, res, tarDest); err != nil {
+	if err := writeTar(tarDest); err != nil {
 		tmp.Close()
 		return ocispec.Descriptor{}, "", fmt.Errorf("tar rootfs: %w", err)
 	}
@@ -212,21 +275,7 @@ func writeLayerBlob(ctx context.Context, res Result, blobs string) (ocispec.Desc
 // `tar -c --numeric-owner` produces OCI-compatible archives: numeric uid/gid,
 // no local username resolution.
 func tarRootfsInUserns(ctx context.Context, holder *stageHolder, rootfs string, dst io.Writer) error {
-	var cmd *exec.Cmd
-	if holder != nil {
-		cmd = holder.command(ctx, "tar", "-c", "--numeric-owner", "--xattrs", "--xattrs-include=security.capability", "-C", rootfs, ".")
-	} else if runnerbuild.NestedUserns() {
-		// Already root against the build's mapping (a Space CI runner): a nested
-		// child uid_map may only name uids the parent maps, and unshare --user
-		// there is refused outright, even for --map-root-user's identity map.
-		cmd = exec.CommandContext(ctx, "tar", "-c", "--numeric-owner", "--xattrs", "--xattrs-include=security.capability", "-C", rootfs, ".")
-	} else {
-		args := []string{"--user", "--map-root-user",
-			"--map-users=1:100000:65535", "--map-groups=1:100000:65535",
-			"--mount", "--pid", "--fork",
-			"tar", "-c", "--numeric-owner", "--xattrs", "--xattrs-include=security.capability", "-C", rootfs, "."}
-		cmd = exec.CommandContext(ctx, "unshare", args...)
-	}
+	cmd := commandInUserns(ctx, holder, "tar", "-c", "--numeric-owner", "--xattrs", "--xattrs-include=security.capability", "-C", rootfs, ".")
 	cmd.Stdout = dst
 	var errBuf strings.Builder
 	cmd.Stderr = &errBuf
@@ -237,6 +286,25 @@ func tarRootfsInUserns(ctx context.Context, holder *stageHolder, rootfs string, 
 		return err
 	}
 	return nil
+}
+
+// commandInUserns runs argv where the build's files keep their owners: in the
+// stage holder when there is one, else in a user namespace with the mapping
+// the RUN steps used.
+func commandInUserns(ctx context.Context, holder *stageHolder, argv ...string) *exec.Cmd {
+	if holder != nil {
+		return holder.command(ctx, argv...)
+	}
+	if runnerbuild.NestedUserns() {
+		// Already root against the build's mapping (a Space CI runner): a nested
+		// child uid_map may only name uids the parent maps, and unshare --user
+		// there is refused outright, even for --map-root-user's identity map.
+		return exec.CommandContext(ctx, argv[0], argv[1:]...)
+	}
+	args := append([]string{"--user", "--map-root-user",
+		"--map-users=1:100000:65535", "--map-groups=1:100000:65535",
+		"--mount", "--pid", "--fork"}, argv...)
+	return exec.CommandContext(ctx, "unshare", args...)
 }
 
 // writeBlob content-addresses bytes into the blob store and returns a descriptor.
@@ -278,7 +346,7 @@ type configWithHealth struct {
 	Shell       []string           `json:"Shell,omitempty"`
 }
 
-func buildImageConfig(res Result, target platform.Platform, diffID digest.Digest) imageWithHealth {
+func buildImageConfig(res Result, target platform.Platform, diffIDs []digest.Digest, baseHistory []ocispec.History) imageWithHealth {
 	exposed := map[string]struct{}{}
 	for _, p := range res.Exposed {
 		if !strings.Contains(p, "/") {
@@ -308,11 +376,14 @@ func buildImageConfig(res Result, target platform.Platform, diffID digest.Digest
 		},
 		RootFS: ocispec.RootFS{
 			Type:    "layers",
-			DiffIDs: []digest.Digest{diffID},
+			DiffIDs: diffIDs,
 		},
 	}
 	created := buildCreatedTime()
 	img.Created = &created
+	if len(baseHistory) > 0 {
+		img.History = append(append([]ocispec.History{}, baseHistory...), ocispec.History{Created: &created, CreatedBy: "sklp build"})
+	}
 	return imageWithHealth{Image: img, Config: configWithHealth{ImageConfig: img.Config, Healthcheck: res.Health, OnBuild: res.OnBuild, Shell: res.Shell}}
 }
 

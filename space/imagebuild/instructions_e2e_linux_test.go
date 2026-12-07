@@ -21,6 +21,7 @@ import (
 const alpineECR = "public.ecr.aws/docker/library/alpine:3.20"
 
 type builtImage struct {
+	image  Image
 	layer  map[string]layerEntry
 	config struct {
 		Config struct {
@@ -74,6 +75,7 @@ func buildInContext(t *testing.T, cache, contextDir, dockerfile string) (builtIm
 		t.Fatal(err)
 	}
 	var out builtImage
+	out.image = img
 	out.layer = readLayer(t, img)
 	if err := json.Unmarshal(img.ConfigJSON, &out.config); err != nil {
 		t.Fatal(err)

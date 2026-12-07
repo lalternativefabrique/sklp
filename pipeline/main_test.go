@@ -20,6 +20,7 @@ import (
 func TestMain(m *testing.M) {
 	plan.MaybeRunSandboxShim()
 	imagebuild.MaybeRunLinkScan()
+	imagebuild.MaybeRunLayerDiff()
 	runnerbuild.MaybeRunStepDriver()
 	// Isolate the central CI-log store (CentralLogDir reads XDG_CACHE_HOME) so
 	// RunPipeline tests never write run logs into the developer's real ~/.cache

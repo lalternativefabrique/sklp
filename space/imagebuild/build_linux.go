@@ -128,6 +128,14 @@ type Result struct {
 	holder *stageHolder
 	merged string
 	layers []string
+	base   baseImage
+}
+
+// baseImage is the registry image a stage starts from, through any FROM
+// <stage> chain: its ref, the cache it was extracted into and its rootfs
+// there. Empty for a stage that starts from scratch.
+type baseImage struct {
+	ref, cacheRoot, rootfs string
 }
 
 // EnterPID is the process whose user and mount namespaces hold Rootfs, 0 when
@@ -209,6 +217,7 @@ func build(ctx context.Context, cacheRoot, workDir string, df *parse.Dockerfile,
 	// FROM image inherits the pulled image's. The env is threaded into each RUN so
 	// `go`/`node` resolve, and the rest seeds the stage Result as Docker defaults.
 	stageCfg := make([]space.BaseConfig, len(df.Stages))
+	stageBase := make([]baseImage, len(df.Stages))
 
 	if opts.Platform.IsZero() {
 		opts.Platform = platform.Host()
@@ -248,6 +257,7 @@ func build(ctx context.Context, cacheRoot, workDir string, df *parse.Dockerfile,
 			}
 			src, lowers = stageRootfs[j], stageLowers[j]
 			stageCfg[i] = cfgForStageRef(df, stageRes, st.BaseStageRef)
+			stageBase[i] = stageBase[j]
 		} else if strings.EqualFold(st.BaseImage, "scratch") {
 			empty := filepath.Join(workDir, fmt.Sprintf("scratch-%d", i))
 			if err := os.MkdirAll(empty, 0o755); err != nil {
@@ -269,6 +279,7 @@ func build(ctx context.Context, cacheRoot, workDir string, df *parse.Dockerfile,
 			}
 			src, lowers = baseRootfs, []string{baseRootfs}
 			stageCfg[i] = cfg
+			stageBase[i] = baseImage{ref: st.BaseImage, cacheRoot: cacheRoot, rootfs: baseRootfs}
 		}
 		rootfs, own, err := opts.materializeStage(ctx, raw, src, lowers)
 		if err != nil {
@@ -293,6 +304,7 @@ func build(ctx context.Context, cacheRoot, workDir string, df *parse.Dockerfile,
 		if i == len(df.Stages)-1 {
 			res.Rootfs = rootfs
 			res.merged, res.layers = raw, own
+			res.base = stageBase[i]
 			return res, nil
 		}
 	}
