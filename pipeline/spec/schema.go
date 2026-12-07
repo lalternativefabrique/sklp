@@ -365,9 +365,10 @@ type Step struct {
 	// is a root, ordering between independent steps is lexicographic.
 	DependsOn []string `yaml:"depends_on,omitempty"`
 
-	// Cache opts a step OUT of the step cache. Modeled as a pointer so
-	// YAML omission is distinguishable from an explicit `cache: false`
-	// — the default is cache: true.
+	// Cache decides whether the step cache serves this step. Omitted, a
+	// step is cached only when it declares inputs: without them no file of
+	// the repo enters its key, and its first run would be replayed forever.
+	// `cache: true` caches a step that reads nothing from the repo.
 	//
 	// Set it false on a step whose result is NOT a function of its
 	// declared inputs because it mutates state living outside the repo:
@@ -420,8 +421,8 @@ type Step struct {
 	// Inputs lists doublestar globs (relative to repo root) whose
 	// content is folded into this step's cache key. Editing a file
 	// matched by a glob invalidates the step (and its descendants);
-	// editing a file outside every step's inputs does not. Empty =
-	// the step's key ignores the working tree entirely.
+	// editing a file outside every step's inputs does not. Empty = the
+	// step is not cached, unless it says `cache: true`.
 	Inputs []string `yaml:"inputs,omitempty"`
 
 	// Outputs lists literal paths (relative to repo root, NOT globs)

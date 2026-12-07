@@ -62,8 +62,8 @@ type CIStepInput struct {
 	Inputs     []string
 	Outputs    []string
 
-	// Cache mirrors the YAML `cache:` opt-out. nil = omitted (the step is
-	// cacheable, the default); non-nil false = never cache this step.
+	// Cache mirrors the YAML `cache:` field: nil = cached when the step
+	// declares inputs, true = cached even without inputs, false = never.
 	Cache *bool
 
 	// 411: publish — raw fields routed from runner.Step. CompileCI
@@ -228,9 +228,7 @@ func CompileCI(in CompileCIInput, match ScopeMatcher, resolveInputs InputResolve
 			Name:      s.Name,
 			Services:  append([]string(nil), s.Services...),
 			DependsOn: resolvedDeps[s.Name],
-			// Resolve the YAML default here so the executor never has to
-			// reason about an omitted value: absent = cacheable.
-			NoCache: s.Cache != nil && !*s.Cache,
+			NoCache:   !stepCacheable(s),
 		}
 
 		// `if:` is NOT supported. It's rejected at compile (not runtime)
@@ -505,4 +503,15 @@ func sortStrings(s []string) {
 			s[j-1], s[j] = s[j], s[j-1]
 		}
 	}
+}
+
+// stepCacheable resolves the YAML `cache:` default. A step without inputs
+// has a key that no file of the repo enters, so caching it would replay its
+// first run forever, whatever the sources became; it takes `cache: true` to
+// say the step reads nothing from the repo.
+func stepCacheable(s CIStepInput) bool {
+	if s.Cache != nil {
+		return *s.Cache
+	}
+	return len(s.Inputs) > 0
 }
