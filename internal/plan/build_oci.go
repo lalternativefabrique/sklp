@@ -128,6 +128,9 @@ type NativeBuildConfig struct {
 	TrivyImage string
 	// Platform is the target os/arch ("" = host).
 	Platform string
+	// RefreshStepCache runs every Dockerfile step again and keeps the new
+	// results in place of the ones earlier builds kept.
+	RefreshStepCache bool
 }
 
 // NativeBuild builds a Dockerfile to an OCI layout, optionally scans it with
@@ -188,7 +191,7 @@ func NativeBuild(ctx context.Context, cfg NativeBuildConfig, stdout, stderr io.W
 	err = withFileWriters(stdout, stderr, func(outF, errF *os.File) error {
 		var buildErr error
 		res, buildErr = imagebuild.Build(ctx, cacheRoot, filepath.Join(workRoot, "stages"), df,
-			imagebuild.Options{ContextDir: cfg.ContextDir, Secrets: secrets, BuildArgs: cfg.BuildArgs, Platform: target, CacheDir: buildCache, Progress: stdout},
+			imagebuild.Options{ContextDir: cfg.ContextDir, Secrets: secrets, BuildArgs: cfg.BuildArgs, Platform: target, CacheDir: buildCache, RefreshStepCache: cfg.RefreshStepCache, Progress: stdout},
 			buildStepRunner(cacheRoot, outF, errF))
 		return buildErr
 	})
@@ -253,6 +256,7 @@ func NativeBuild(ctx context.Context, cfg NativeBuildConfig, stdout, stderr io.W
 // runNativeBuild executes a `kind: publish` step via NativeBuild.
 func runNativeBuild(ctx context.Context, cfg CIExecConfig, step CIStep, _ string, stdoutW, stderrW io.Writer, _ publishExec) (int, error) {
 	build := nativeBuildConfig(cfg.Repo, step.Publish)
+	build.RefreshStepCache = cfg.NoCache
 	if err := NativeBuild(ctx, build, stdoutW, stderrW); err != nil {
 		return 1, err
 	}

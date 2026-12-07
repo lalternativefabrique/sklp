@@ -12,6 +12,7 @@ import (
 	"github.com/lalternativefabrique/sklp/internal/cli"
 	"github.com/lalternativefabrique/sklp/internal/plan"
 	"github.com/lalternativefabrique/sklp/space"
+	"github.com/lalternativefabrique/sklp/space/imagebuild"
 	"github.com/lalternativefabrique/sklp/space/spacenet"
 )
 
@@ -131,6 +132,10 @@ func runClean(out io.Writer, in io.Reader, opts cleanOpts) int {
 		fmt.Fprintf(out, "sklp clean: dev build cache: %v\n", err)
 		rc = 1
 	}
+	if err := spacenet.RemoveAllAsRoot(imagebuild.StepCacheDir(plan.NativeImageCacheRoot())); err != nil {
+		fmt.Fprintf(out, "sklp clean: image-build step cache: %v\n", err)
+		rc = 1
+	}
 	if opts.images {
 		if err := spacenet.RemoveAllAsRoot(plan.NativeImageCacheRoot()); err != nil {
 			fmt.Fprintf(out, "sklp clean: image-build cache: %v\n", err)
@@ -214,7 +219,7 @@ func printIdleSpacePlan(out io.Writer, names []string) {
 }
 
 func cleanCacheLabels(o cleanOpts) []string {
-	labels := []string{"dev build", "runner+ci-toolcache"}
+	labels := []string{"dev build", "image-build steps", "runner+ci-toolcache"}
 	if space.HasLegacyRootfs() {
 		labels = append(labels, "legacy rootfs")
 	}

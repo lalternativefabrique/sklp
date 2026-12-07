@@ -53,7 +53,7 @@ RUN mkdir -p /src && cd /src && /root/.bun/bin/bun init -y >/dev/null 2>&1 && /r
 	}
 
 	_, err = Build(context.Background(), cache, work, df,
-		Options{ContextDir: t.TempDir(), CacheDir: buildCache, Progress: os.Stderr},
+		Options{ContextDir: t.TempDir(), CacheDir: buildCache, NoStepCache: true, Progress: os.Stderr},
 		runnerbuild.RuncStepRunner{CacheRoot: cache, Stdout: os.Stderr, Stderr: os.Stderr})
 	if err != nil {
 		t.Fatalf("build via runc: %v", err)

@@ -239,7 +239,7 @@ func TestShortOverlayOpts_StaysUnderTheFsconfigLimit(t *testing.T) {
 	if !strings.Contains(opts, "upperdir=stage-12.upper,") || !strings.HasPrefix(opts, "lowerdir=stage-11.upper:") {
 		t.Errorf("sibling layers must be named by their base name: %s", opts)
 	}
-	if got, err := os.Readlink(filepath.Join(stages, "stage-12.l12")); err != nil || got != base {
+	if got, err := os.Readlink(filepath.Join(stages, "l12.12")); err != nil || got != base {
 		t.Errorf("a layer outside the stages dir is reached through a symlink, got %q %v", got, err)
 	}
 }

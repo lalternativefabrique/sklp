@@ -196,7 +196,7 @@ func shortOverlayOpts(lowers []string, upper, work, merged string) (string, erro
 	}
 	rel := make([]string, len(lowers))
 	for i, l := range lowers {
-		r, err := short(l, fmt.Sprintf("%s.l%d", name, i))
+		r, err := short(l, lowerLinkName(name, i))
 		if err != nil {
 			return "", err
 		}
@@ -212,6 +212,17 @@ func shortOverlayOpts(lowers []string, upper, work, merged string) (string, erro
 	}
 	return fmt.Sprintf("lowerdir=%s,upperdir=%s,workdir=%s", strings.Join(rel, ":"), u, w), nil
 }
+
+// lowerLinkName keeps the link of a stacked layer short: lowerdir= is one
+// fsconfig value, and every byte of a name is a layer the stack cannot hold.
+func lowerLinkName(merged string, i int) string {
+	if n, ok := strings.CutPrefix(merged, "stage-"); ok {
+		return fmt.Sprintf("l%s.%d", n, i)
+	}
+	return fmt.Sprintf("%s.l%d", merged, i)
+}
+
+const overlayOptionMax = 255
 
 // close kills the holder and waits for it; its mount namespace, and every
 // overlay in it, goes with it.

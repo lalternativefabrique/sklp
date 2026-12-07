@@ -46,7 +46,13 @@ type Options struct {
 	BuildArgs  map[string]string // --build-arg overrides for ARG values
 	Platform   platform.Platform // target os/arch; zero = host
 	CacheDir   string            // persistent host cache root ("" = no build cache)
-	fs         stageFS
+	// NoStepCache runs every RUN, COPY and ADD even when an earlier build kept
+	// its result.
+	NoStepCache bool
+	// RefreshStepCache runs them all too, and keeps the new results in place
+	// of the earlier ones.
+	RefreshStepCache bool
+	fs               stageFS
 	// Progress, when set, receives one human-readable line per build phase
 	// (pull base, copy rootfs, each RUN/COPY, export) so the long, otherwise
 	// silent steps — the ~1 GB `cp -a` of a base rootfs, the context scan — show
@@ -57,6 +63,8 @@ type Options struct {
 
 	cacheRoot  string
 	mountCache string
+	steps      *stepCache
+	stageKeys  []string
 }
 
 // progressf writes one progress line (no-op when Progress is nil).
@@ -128,6 +136,7 @@ type Result struct {
 	holder *stageHolder
 	merged string
 	layers []string
+	kept   *stepStore
 	base   baseImage
 }
 
@@ -148,7 +157,10 @@ func (r Result) EnterPID() int {
 }
 
 // Close unmounts the stage overlays; Rootfs is unreadable afterwards.
-func (r Result) Close() { r.holder.close() }
+func (r Result) Close() {
+	r.holder.close()
+	r.kept.release()
+}
 
 // CopyRootfsTo copies Rootfs into dst, a plain directory that outlives Close.
 func (r Result) CopyRootfsTo(dst string) error {
@@ -236,6 +248,22 @@ func build(ctx context.Context, cacheRoot, workDir string, df *parse.Dockerfile,
 	// after an in-stage redeclaration, to a stage. --build-arg overrides win.
 	globalArgs := resolveGlobalArgs(df.GlobalArgs, opts.BuildArgs)
 
+	var kept *stepStore
+	if opts.CacheDir != "" && !opts.NoStepCache && opts.fs.holder != nil {
+		var err error
+		if kept, err = openStepStore(cacheRoot); err != nil {
+			opts.progressf("step cache unavailable: %v", err)
+		}
+	}
+	built := false
+	defer func() {
+		if !built {
+			kept.release()
+		}
+	}()
+	opts.stageKeys = make([]string, len(df.Stages))
+	platformKey := opts.Platform.OS + "/" + opts.Platform.Arch
+
 	for i := range df.Stages {
 		if df.Stages[i].BaseStageRef == "" {
 			df.Stages[i].BaseImage = parse.Expand(df.Stages[i].BaseImage, globalArgs)
@@ -259,6 +287,7 @@ func build(ctx context.Context, cacheRoot, workDir string, df *parse.Dockerfile,
 
 		var src string
 		var lowers []string
+		var startKey string
 		if st.BaseStageRef != "" {
 			j, ok := stageIndexByRef(df, stageRootfs, st.BaseStageRef)
 			if !ok {
@@ -267,6 +296,7 @@ func build(ctx context.Context, cacheRoot, workDir string, df *parse.Dockerfile,
 			src, lowers = stageRootfs[j], stageLowers[j]
 			stageCfg[i] = cfgForStageRef(df, stageRes, st.BaseStageRef)
 			stageBase[i] = stageBase[j]
+			startKey = opts.stageKeys[j]
 		} else if strings.EqualFold(st.BaseImage, "scratch") {
 			empty := filepath.Join(workDir, fmt.Sprintf("scratch-%d", i))
 			if err := os.MkdirAll(empty, 0o755); err != nil {
@@ -274,6 +304,7 @@ func build(ctx context.Context, cacheRoot, workDir string, df *parse.Dockerfile,
 			}
 			src, lowers = empty, []string{empty}
 			stageCfg[i] = space.BaseConfig{}
+			startKey = baseStepKey("scratch", platformKey)
 		} else {
 			opts.progressf("  pulling + extracting base %s", st.BaseImage)
 			pull := bases[st.BaseImage]
@@ -295,12 +326,14 @@ func build(ctx context.Context, cacheRoot, workDir string, df *parse.Dockerfile,
 			src, lowers = baseRootfs, []string{baseRootfs}
 			stageCfg[i] = cfg
 			stageBase[i] = baseImage{ref: st.BaseImage, cacheRoot: cacheRoot, rootfs: baseRootfs}
+			startKey = baseStepKey(filepath.Base(baseRootfs), platformKey)
 		}
 		rootfs, own, err := opts.materializeStage(ctx, raw, src, lowers)
 		if err != nil {
 			return Result{}, fmt.Errorf("stage %d: base rootfs: %w", i, err)
 		}
 		stageRootfs[i], stageLowers[i] = rootfs, own
+		opts.steps = newStepCache(kept, opts, raw, own, startKey)
 
 		// Seed the stage Result with the base config so a Dockerfile that omits
 		// WORKDIR/USER/ENTRYPOINT/CMD inherits the base's, like `docker build`.
@@ -315,10 +348,16 @@ func build(ctx context.Context, cacheRoot, workDir string, df *parse.Dockerfile,
 			return Result{}, err
 		}
 		stageRes[i] = res
+		if opts.steps != nil {
+			own = opts.steps.layers()
+			stageLowers[i] = own
+			opts.stageKeys[i] = opts.steps.finalKey()
+		}
 		// Only the final stage's config is the build output.
 		if i == len(df.Stages)-1 {
 			res.Rootfs = rootfs
 			res.merged, res.layers = raw, own
+			res.kept, built = kept, true
 			res.base = stageBase[i]
 			return res, nil
 		}
@@ -470,12 +509,16 @@ func runStage(ctx context.Context, df *parse.Dockerfile, stageRootfs []string, i
 	// and use its own shell variables the builder must not touch.
 	declared := declaredNames(df, idx, globalArgs, baseEnv)
 	var pendingRuns []runnerbuild.Step
+	var pendingKey string
 	// curWorkdir tracks the in-stage WORKDIR: every RUN runs from it (Docker
 	// semantics) and a relative COPY dest is resolved against it. Seeded from the
 	// base image's WorkingDir (res.Workdir); "/" when the base sets none.
 	curWorkdir := res.Workdir
 	if curWorkdir == "" {
 		curWorkdir = "/"
+	}
+	keyState := func() stepState {
+		return stepState{User: res.User, Workdir: curWorkdir, Env: mergeEnv(baseEnv, res.Env), BuildArgs: vars}
 	}
 
 	// stageRunner re-stages the runner with the base image env plus the
@@ -495,9 +538,11 @@ func runStage(ctx context.Context, df *parse.Dockerfile, stageRootfs []string, i
 		// Batched RUNs execute here, not where their progress line was printed,
 		// so this is the only place their real cost can be attributed.
 		label := fmt.Sprintf("%d RUN(s)", len(pendingRuns))
-		err := opts.timed(label, func() error { return runnerbuild.ExecSteps(ctx, stageRunner(), rootfs, pendingRuns) })
+		runs := pendingRuns
 		pendingRuns = nil
-		return err
+		return opts.steps.unit(ctx, pendingKey, label, func() error {
+			return opts.timed(label, func() error { return runnerbuild.ExecSteps(ctx, stageRunner(), rootfs, runs) })
+		})
 	}
 
 	for _, in := range st.Instructions {
@@ -507,6 +552,7 @@ func runStage(ctx context.Context, df *parse.Dockerfile, stageRootfs []string, i
 		// build-time expansion) — except ENTRYPOINT/CMD, which Docker does not
 		// expand at build time.
 		if in.Op == parse.OpArg {
+			opts.steps.advance(keyState(), in, "")
 			name, def, hasDefault := parse.ParseArg(in.Args)
 			switch {
 			case envNames[name]:
@@ -531,6 +577,21 @@ func runStage(ctx context.Context, df *parse.Dockerfile, stageRootfs []string, i
 			in.Args = expand(in.Args, vars, declared)
 			in.Heredocs = expandHeredocs(in.Heredocs, vars, declared, expand)
 		}
+		sources := ""
+		if opts.steps != nil && (in.Op == parse.OpCopy || in.Op == parse.OpAdd) {
+			var err error
+			if sources, err = opts.steps.copySources(ctx, df, stageRootfs, in); err != nil {
+				opts.steps.disable(err.Error())
+			}
+		}
+		if opts.steps != nil && in.Op == parse.OpRun {
+			if r, err := parse.ParseRun(in.Args); err == nil && len(r.Binds) > 0 {
+				if sources, err = opts.steps.bindSources(ctx, df, stageRootfs, r.Binds); err != nil {
+					opts.steps.disable(err.Error())
+				}
+			}
+		}
+		unitKey := opts.steps.advance(keyState(), in, sources)
 		switch in.Op {
 		case parse.OpRun:
 			r, err := parse.ParseRun(in.Args)
@@ -552,11 +613,13 @@ func runStage(ctx context.Context, df *parse.Dockerfile, stageRootfs []string, i
 				}
 				mounts = append(mounts, binds.mounts...)
 				opts.progressf("  RUN (mounts) %s", abbrev(r.Cmd))
-				err = opts.timed("RUN (mounts)", func() error {
-					if len(r.Secrets) == 0 {
-						return runnerbuild.ExecSteps(ctx, stageRunner(mounts...), rootfs, []runnerbuild.Step{step})
-					}
-					return runWithSecrets(ctx, rootfs, r, step, opts, stageRunner(mounts...))
+				err = opts.steps.unit(ctx, unitKey, "RUN (mounts) "+abbrev(r.Cmd), func() error {
+					return opts.timed("RUN (mounts)", func() error {
+						if len(r.Secrets) == 0 {
+							return runnerbuild.ExecSteps(ctx, stageRunner(mounts...), rootfs, []runnerbuild.Step{step})
+						}
+						return runWithSecrets(ctx, rootfs, r, step, opts, stageRunner(mounts...))
+					})
 				})
 				binds.release()
 				if err != nil {
@@ -566,14 +629,17 @@ func runStage(ctx context.Context, df *parse.Dockerfile, stageRootfs []string, i
 			}
 			opts.progressf("  RUN %s", abbrev(r.Cmd))
 			pendingRuns = append(pendingRuns, step)
+			pendingKey = unitKey
 
 		case parse.OpCopy, parse.OpAdd:
 			if err := flushRuns(); err != nil {
 				return fmt.Errorf("stage %d: run before copy: %w", idx, err)
 			}
 			opts.progressf("  %s %s", in.Op, abbrev(in.Args))
-			if err := opts.timed(string(in.Op), func() error {
-				return doCopy(ctx, df, stageRootfs, idx, rootfs, in, opts, curWorkdir)
+			if err := opts.steps.unit(ctx, unitKey, string(in.Op)+" "+abbrev(in.Args), func() error {
+				return opts.timed(string(in.Op), func() error {
+					return doCopy(ctx, df, stageRootfs, idx, rootfs, in, opts, curWorkdir)
+				})
 			}); err != nil {
 				return fmt.Errorf("stage %d line %d: %s: %w", idx, in.Line, strings.ToLower(string(in.Op)), err)
 			}

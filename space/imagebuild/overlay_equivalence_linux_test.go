@@ -221,7 +221,7 @@ func buildAndExport(t *testing.T, cache string, df *parse.Dockerfile, ctxDir str
 	work := filepath.Join(cache, "work", fmt.Sprintf("equiv-%v-%d", wantOverlay, time.Now().UnixNano()))
 	t.Cleanup(func() { removeBuildDir(t, work) })
 	var progress strings.Builder
-	res, err := Build(ctx, cache, filepath.Join(work, "stages"), df, Options{ContextDir: ctxDir, CacheDir: filepath.Join(work, "runcache"), Progress: io.MultiWriter(os.Stderr, &progress)}, steps)
+	res, err := Build(ctx, cache, filepath.Join(work, "stages"), df, Options{ContextDir: ctxDir, CacheDir: filepath.Join(work, "runcache"), NoStepCache: true, Progress: io.MultiWriter(os.Stderr, &progress)}, steps)
 	if err != nil {
 		t.Fatalf("build (overlay=%v): %v", wantOverlay, err)
 	}
