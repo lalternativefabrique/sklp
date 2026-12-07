@@ -2,6 +2,8 @@ package repofacts
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 )
@@ -20,13 +22,32 @@ import (
 // when there's exactly one. Anything the rules can't infer is left out
 // and surfaced as a NOTE rather than guessed.
 func DevConfig(root string) (yaml string, notes []string) {
-	runnables, err := ScanRunnable(root)
+	facts, err := Scan(root)
+	var runnables []RunnableFacts
+	var runners []TaskRunnerFacts
 	if err != nil {
 		notes = append(notes, "could not scan runnable modules — dev.yaml may be incomplete")
+	} else {
+		runnables = runnablesOf(root, facts)
+		runners = facts.TaskRunners
 	}
 	infra := SuggestInfraServices(root)
 	migrations := DetectMigrations(root)
 	apps := SuggestDevServices(runnables)
+	if procs := ProcfileDevServices(root); len(procs) > 0 {
+		apps = procs
+		infra = withoutService(infra, "procfile-infra")
+	} else if svc, ok := runnerDevService(runners); ok {
+		apps = []SuggestedService{svc}
+	}
+
+	install, hasInstall := nodeInstallService(facts)
+	if hasInstall && len(apps) > 0 {
+		for i := range apps {
+			apps[i].DependsOn = append(apps[i].DependsOn, install.Name)
+			sort.Strings(apps[i].DependsOn)
+		}
+	}
 
 	// Determine the dependency anchor every app service should wait on:
 	// migrate (if present) else the single infra service (if unambiguous).
@@ -68,6 +89,11 @@ func DevConfig(root string) (yaml string, notes []string) {
 		wrote++
 	}
 
+	if hasInstall && len(apps) > 0 {
+		writeDevServiceOneshot(&b, install)
+		wrote++
+	}
+
 	// App services, each anchored to migrate/infra when one exists.
 	for _, s := range apps {
 		if anchor != "" && !contains(s.DependsOn, anchor) && s.Name != anchor {
@@ -96,12 +122,8 @@ func writeDevService(b *strings.Builder, s SuggestedService) {
 	if s.Workdir != "" {
 		fmt.Fprintf(b, "    workdir: %s\n", s.Workdir)
 	}
-	if len(s.Ports) > 0 {
-		quoted := make([]string, len(s.Ports))
-		for i, p := range s.Ports {
-			quoted[i] = fmt.Sprintf("%q", p)
-		}
-		fmt.Fprintf(b, "    ports: [%s]\n", strings.Join(quoted, ", "))
+	if s.Port > 0 {
+		fmt.Fprintf(b, "    port: %d\n", s.Port)
 	}
 	writeDependsOn(b, s.DependsOn)
 	if s.Optional {
@@ -154,4 +176,77 @@ func contains(ss []string, want string) bool {
 		}
 	}
 	return false
+}
+
+func runnerDevService(runners []TaskRunnerFacts) (SuggestedService, bool) {
+	r, targets := pickRunner(runners, devTargetOrder)
+	if len(targets) == 0 {
+		return SuggestedService{}, false
+	}
+	return SuggestedService{
+		Name: "app",
+		Run:  r.Command(targets[0]),
+		Notes: []string{
+			fmt.Sprintf("detected: %s target `%s`", r.Path, targets[0]),
+			"add ports: and ready: once you know what it listens on; it must listen on 0.0.0.0",
+		},
+	}, true
+}
+
+func ProcfileDevServices(root string) []SuggestedService {
+	raw, err := os.ReadFile(filepath.Join(root, "Procfile.dev"))
+	if err != nil {
+		return nil
+	}
+	var out []SuggestedService
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		name, cmd, ok := strings.Cut(line, ":")
+		name, cmd = strings.TrimSpace(name), strings.TrimSpace(cmd)
+		if !ok || name == "" || cmd == "" || !isMakeTargetName(name) {
+			continue
+		}
+		out = append(out, SuggestedService{
+			Name:  name,
+			Run:   cmd,
+			Notes: []string{"detected: Procfile.dev process `" + name + "`"},
+		})
+	}
+	return out
+}
+
+func withoutService(in []SuggestedService, name string) []SuggestedService {
+	var out []SuggestedService
+	for _, s := range in {
+		if s.Name != name {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// nodeInstallService installs a Node project's dependencies before its
+// services start: a fresh clone or worktree has no node_modules.
+func nodeInstallService(facts *RepoFacts) (SuggestedService, bool) {
+	if facts == nil {
+		return SuggestedService{}, false
+	}
+	for _, l := range facts.Languages {
+		if l.Lang != "node" {
+			continue
+		}
+		run := map[string]string{
+			"pnpm": "pnpm install --frozen-lockfile",
+			"yarn": "yarn install --frozen-lockfile",
+			"bun":  "bun install --frozen-lockfile",
+		}[l.PackageManager]
+		if run == "" {
+			run = "npm install --no-audit --no-fund"
+		}
+		return SuggestedService{Name: "install", Run: run, Workdir: "."}, true
+	}
+	return SuggestedService{}, false
 }

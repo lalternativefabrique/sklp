@@ -8,17 +8,19 @@ import "testing"
 func TestCompileCI_CacheFieldResolution(t *testing.T) {
 	tr, fa := true, false
 	for _, tc := range []struct {
-		name  string
-		cache *bool
-		want  bool // resulting CIStep.NoCache
+		name   string
+		cache  *bool
+		inputs []string
+		want   bool // resulting CIStep.NoCache
 	}{
-		{"omitted defaults to cacheable", nil, false},
-		{"cache: false opts out", &fa, true},
-		{"cache: true is explicitly cacheable", &tr, false},
+		{"omitted with inputs is cacheable", nil, []string{"src/**"}, false},
+		{"omitted without inputs is not cached", nil, nil, true},
+		{"cache: false opts out despite inputs", &fa, []string{"src/**"}, true},
+		{"cache: true caches a step without inputs", &tr, nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out, err := CompileCI(CompileCIInput{
-				Steps: []CIStepInput{{Name: "s", Run: "true", Cache: tc.cache}},
+				Steps: []CIStepInput{{Name: "s", Run: "true", Cache: tc.cache, Inputs: tc.inputs}},
 			}, allMatch, nil)
 			if err != nil {
 				t.Fatalf("compile: %v", err)
@@ -37,7 +39,7 @@ func TestCompileCI_CacheOptOutIsPerStep(t *testing.T) {
 	out, err := CompileCI(CompileCIInput{
 		Steps: []CIStepInput{
 			{Name: "migrate", Run: "true", Cache: &fa},
-			{Name: "test", Run: "true"},
+			{Name: "test", Run: "true", Inputs: []string{"src/**"}},
 		},
 	}, allMatch, nil)
 	if err != nil {

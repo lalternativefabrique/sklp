@@ -221,7 +221,7 @@
           "type": "object"
         },
         "cache": {
-          "description": "Cache opts a step OUT of the step cache. Modeled as a pointer so\nYAML omission is distinguishable from an explicit `cache: false`\n— the default is cache: true.\n\nSet it false on a step whose result is NOT a function of its\ndeclared inputs because it mutates state living outside the repo:\na migration that resets a live database, a fixture loader, a step\nthat publishes to an external system. Replaying such a step from\nthe cache skips the mutation while reporting success, so the next\nstep runs against state the cache silently assumed was there.\n\nPure steps (compile, lint, test) must stay cacheable — this is an\nescape hatch for external effects, not a way to force a re-run.",
+          "description": "Cache decides whether the step cache serves this step. Omitted, a\nstep is cached only when it declares inputs: without them no file of\nthe repo enters its key, and its first run would be replayed forever.\n`cache: true` caches a step that reads nothing from the repo.\n\nSet it false on a step whose result is NOT a function of its\ndeclared inputs because it mutates state living outside the repo:\na migration that resets a live database, a fixture loader, a step\nthat publishes to an external system. Replaying such a step from\nthe cache skips the mutation while reporting success, so the next\nstep runs against state the cache silently assumed was there.\n\nPure steps (compile, lint, test) must stay cacheable — this is an\nescape hatch for external effects, not a way to force a re-run.",
           "type": "boolean"
         },
         "context": {
@@ -263,7 +263,7 @@
           "type": "string"
         },
         "inputs": {
-          "description": "Inputs lists doublestar globs (relative to repo root) whose\ncontent is folded into this step's cache key. Editing a file\nmatched by a glob invalidates the step (and its descendants);\nediting a file outside every step's inputs does not. Empty =\nthe step's key ignores the working tree entirely.",
+          "description": "Inputs lists doublestar globs (relative to repo root) whose\ncontent is folded into this step's cache key. Editing a file\nmatched by a glob invalidates the step (and its descendants);\nediting a file outside every step's inputs does not. Empty = the\nstep is not cached, unless it says `cache: true`.",
           "items": {
             "type": "string"
           },

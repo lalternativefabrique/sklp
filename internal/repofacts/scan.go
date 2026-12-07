@@ -51,10 +51,17 @@ func Scan(repoPath string) (*RepoFacts, error) {
 		detectNode,
 		detectRust,
 		detectPython,
+		detectDeno,
 	}
 	for _, d := range detectors {
 		if lf := d(walked, abs); lf != nil {
 			facts.Languages = append(facts.Languages, *lf)
+		}
+	}
+	declared := declaredToolVersions(abs)
+	for i := range facts.Languages {
+		if facts.Languages[i].ToolchainVersion == "" {
+			facts.Languages[i].ToolchainVersion = declared[facts.Languages[i].Lang]
 		}
 	}
 	sort.Slice(facts.Languages, func(i, j int) bool {
@@ -84,6 +91,7 @@ func Scan(repoPath string) (*RepoFacts, error) {
 	if mk := detectMakefile(abs); mk != nil {
 		facts.Makefile = mk
 	}
+	facts.TaskRunners = detectTaskRunners(abs, nodePackageManager(facts))
 
 	// Registry — best-effort, never blocks. Empty result means "the
 	// LLM should ask the user or use a placeholder".

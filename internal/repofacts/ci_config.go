@@ -63,6 +63,14 @@ func CIConfig(f *RepoFacts) (yaml string, notes []string) {
 	// Stable order by scope name so output is reproducible.
 	sort.Slice(mods, func(i, j int) bool { return mods[i].scope < mods[j].scope })
 
+	if steps, runnerNotes := runnerCISteps(f.TaskRunners); len(steps) > 0 {
+		b.WriteString("\nsteps:\n")
+		for _, s := range steps {
+			b.WriteString(s)
+		}
+		return b.String(), append(notes, runnerNotes...)
+	}
+
 	if len(mods) == 0 {
 		notes = append(notes, "no buildable modules detected — add a test step by hand")
 		b.WriteString("\nsteps:\n  - name: test\n    run: echo 'add your test command' && false\n")
@@ -95,11 +103,22 @@ func CIConfig(f *RepoFacts) (yaml string, notes []string) {
 func ciToolchain(f *RepoFacts) map[string]string {
 	out := map[string]string{}
 	for _, l := range f.Languages {
-		if l.ToolchainVersion != "" {
+		switch {
+		case l.ToolchainVersion != "":
 			out[l.Lang] = l.ToolchainVersion
+		case l.Lang == "node":
+			out["node"] = "lts"
 		}
 		if (l.PackageManager == "pnpm" || l.PackageManager == "yarn" || l.PackageManager == "bun") && l.PackageManagerVersion != "" {
 			out[l.PackageManager] = l.PackageManagerVersion
+		}
+	}
+	for _, r := range f.TaskRunners {
+		switch r.Tool {
+		case "just":
+			out["just"] = "1"
+		case "task":
+			out["task"] = "3"
 		}
 	}
 	return out
@@ -133,11 +152,17 @@ func ciSteps(lang LanguageFacts, m ModuleFacts, scope, name string) []string {
 			pm = "npm"
 		}
 		run := nodeScript(pm, dir, "test")
-		add(dedupeTools([]string{"node", pm}), run)
+		tools := []string{"node"}
+		if pm == "pnpm" || pm == "yarn" || pm == "bun" {
+			tools = append(tools, pm)
+		}
+		add(tools, run)
 	case "rust":
 		add([]string{"rust"}, fmt.Sprintf("cd %s && cargo test", dir))
 	case "python":
 		add([]string{"python"}, fmt.Sprintf("cd %s && python -m pytest", dir))
+	case "deno":
+		add([]string{"deno"}, fmt.Sprintf("cd %s && deno test", dir))
 	default:
 		// Unknown language: no deterministic command we'd trust.
 	}
@@ -217,4 +242,31 @@ func scopeGlobs(path string) []string {
 		return []string{"**"}
 	}
 	return []string{path + "/**"}
+}
+
+func runnerCISteps(runners []TaskRunnerFacts) (steps, notes []string) {
+	r, targets := pickRunner(runners, []string{"ci"})
+	if len(targets) == 0 {
+		r, targets = pickRunner(runners, ciTargetOrder)
+	}
+	for _, t := range targets {
+		var b strings.Builder
+		fmt.Fprintf(&b, "  - name: %s\n", t)
+		if tools := r.Tools(); len(tools) > 0 {
+			fmt.Fprintf(&b, "    tools: [%s]\n", strings.Join(tools, ", "))
+		}
+		fmt.Fprintf(&b, "    run: %s\n", r.Command(t))
+		steps = append(steps, b.String())
+	}
+	if len(steps) > 0 {
+		notes = append(notes, fmt.Sprintf("steps reuse the targets of %s; they run on every change, add scopes to run them only where files changed", r.Path))
+		if r.Tool == "mise" {
+			for _, t := range targets {
+				if r.Commands[t] == "" {
+					notes = append(notes, "mise task `"+t+"` has no single run command: replace `mise run "+t+"` with what it runs, mise is not installed in the runner")
+				}
+			}
+		}
+	}
+	return steps, notes
 }

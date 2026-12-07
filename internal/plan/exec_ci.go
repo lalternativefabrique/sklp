@@ -404,10 +404,8 @@ type stepOutcome struct {
 func runStep(ctx context.Context, cfg CIExecConfig, step CIStep, stepKey, secretDir string, stdoutW, stderrW io.Writer) stepOutcome {
 	res := CIStepResult{Name: step.Name}
 
-	// Whether the step cache applies at all, decided once: a run-wide
-	// bypass (-no-cache), or a step that declared `cache: false` because
-	// its effect lands outside the repo. Gates BOTH lookup and store —
-	// caching an opted-out step would let a LATER run replay it.
+	// Gates both lookup and store: caching an opted-out step would let a
+	// later run replay it.
 	useCache := cfg.Cache != nil && !cfg.NoCache && !step.NoCache && !localImageGone(step)
 
 	// Cache lookup BEFORE we even announce the step started — on a
