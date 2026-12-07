@@ -133,6 +133,7 @@ func pruneStepStore(dir string, budget int64) {
 		layers = append(layers, layer{key, size, info.ModTime()})
 		total += size
 	}
+	dropOrphanLocks(dir, entries)
 	sort.Slice(layers, func(i, j int) bool { return layers[i].used.Before(layers[j].used) })
 	for _, l := range layers {
 		if total <= budget {
@@ -141,6 +142,29 @@ func pruneStepStore(dir string, budget int64) {
 		if dropStepLayer(dir, l.key) {
 			total -= l.size
 		}
+	}
+}
+
+// dropOrphanLocks removes the lock files of layers no build ever kept: a unit
+// that failed leaves its lock behind with nothing to prune it by.
+func dropOrphanLocks(dir string, entries []os.DirEntry) {
+	for _, e := range entries {
+		key, ok := strings.CutSuffix(e.Name(), ".lock")
+		if !ok {
+			continue
+		}
+		path := filepath.Join(dir, key)
+		if _, err := os.Lstat(path + ".size"); err == nil {
+			continue
+		}
+		f, err := lockStepLayer(path+".lock", unix.LOCK_EX|unix.LOCK_NB)
+		if err != nil {
+			continue
+		}
+		if _, err := os.Lstat(path); os.IsNotExist(err) {
+			_ = os.Remove(path + ".lock")
+		}
+		f.Close()
 	}
 }
 

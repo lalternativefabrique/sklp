@@ -25,9 +25,14 @@ type stepState struct {
 	BuildArgs map[string]string
 }
 
+// stepLayerFormat is part of every key: bump it when a change to the builder
+// makes the layers earlier versions kept wrong to reuse.
+const stepLayerFormat = "1"
+
 func baseStepKey(baseManifestDigest, platform string) string {
 	h := sha256.New()
 	putField(h, "base")
+	putField(h, stepLayerFormat)
 	putField(h, baseManifestDigest)
 	putField(h, platform)
 	return hex.EncodeToString(h.Sum(nil))

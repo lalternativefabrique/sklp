@@ -26,6 +26,7 @@ type imageParams struct {
 	secrets    []string // "id=<id>,env=<ENV>" or "id=<id>,src=<file>"
 	buildArgs  []string // "NAME=value" ARG overrides
 	platform   string
+	noCache    bool
 }
 
 // imageCommand declares `sklp image push` on the façade: build an OCI image from
@@ -49,6 +50,7 @@ func imageCommand() cli.Command {
 					{Name: "secret", Type: cli.StringSliceFlag, Usage: "build secret: id=<id>,env=<ENV> or id=<id>,src=<file> (repeatable)"},
 					{Name: "build-arg", Type: cli.StringSliceFlag, Usage: "set a Dockerfile ARG: NAME=value (repeatable)"},
 					{Name: "platform", Type: cli.StringFlag, Usage: "target platform, linux/amd64 or linux/arm64 (default: the host's)"},
+					{Name: "no-cache", Type: cli.BoolFlag, Usage: "run every Dockerfile step again, even when an earlier build kept its result"},
 				},
 				Run: func(ctx context.Context, args cli.Args) int {
 					return runImagePush(imageParams{
@@ -60,6 +62,7 @@ func imageCommand() cli.Command {
 						secrets:    args.StringSlice("secret"),
 						buildArgs:  args.StringSlice("build-arg"),
 						platform:   args.String("platform"),
+						noCache:    args.Bool("no-cache"),
 					})
 				},
 			},
@@ -130,6 +133,7 @@ func runImagePush(p imageParams) int {
 		Tag:               resolvedTag,
 		Secrets:           secrets,
 		BuildArgs:         buildArgs,
+		NoStepCache:       p.noCache,
 		Push:              true,
 		ScanEnabled:       p.scan,
 		ScanSeverity:      "HIGH,CRITICAL",

@@ -60,3 +60,26 @@ func TestStepStore_HoldAfterAPruneLocksTheFileNowAtThePath(t *testing.T) {
 		t.Fatal("a layer held by a build was dropped")
 	}
 }
+
+func TestPruneStepStore_DropsTheLockOfAUnitThatNeverKeptItsLayer(t *testing.T) {
+	store := &stepStore{dir: t.TempDir()}
+	failed := &stepStore{dir: store.dir}
+	if kept, err := failed.hold("failed"); err != nil || kept {
+		t.Fatalf("hold: %v %v", kept, err)
+	}
+	running := &stepStore{dir: store.dir}
+	defer running.release()
+	if _, err := running.hold("running"); err != nil {
+		t.Fatal(err)
+	}
+	failed.release()
+
+	pruneStepStore(store.dir, stepCacheBudget)
+
+	if _, err := os.Stat(store.layer("failed") + ".lock"); !os.IsNotExist(err) {
+		t.Errorf("the lock of a unit that failed is still there: %v", err)
+	}
+	if _, err := os.Stat(store.layer("running") + ".lock"); err != nil {
+		t.Errorf("the lock of a unit a build is running was removed: %v", err)
+	}
+}

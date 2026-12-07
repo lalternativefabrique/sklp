@@ -128,6 +128,8 @@ type NativeBuildConfig struct {
 	TrivyImage string
 	// Platform is the target os/arch ("" = host).
 	Platform string
+	// NoStepCache runs every Dockerfile step again.
+	NoStepCache bool
 }
 
 // NativeBuild builds a Dockerfile to an OCI layout, optionally scans it with
@@ -188,7 +190,7 @@ func NativeBuild(ctx context.Context, cfg NativeBuildConfig, stdout, stderr io.W
 	err = withFileWriters(stdout, stderr, func(outF, errF *os.File) error {
 		var buildErr error
 		res, buildErr = imagebuild.Build(ctx, cacheRoot, filepath.Join(workRoot, "stages"), df,
-			imagebuild.Options{ContextDir: cfg.ContextDir, Secrets: secrets, BuildArgs: cfg.BuildArgs, Platform: target, CacheDir: buildCache, Progress: stdout},
+			imagebuild.Options{ContextDir: cfg.ContextDir, Secrets: secrets, BuildArgs: cfg.BuildArgs, Platform: target, CacheDir: buildCache, NoStepCache: cfg.NoStepCache, Progress: stdout},
 			buildStepRunner(cacheRoot, outF, errF))
 		return buildErr
 	})
@@ -253,6 +255,7 @@ func NativeBuild(ctx context.Context, cfg NativeBuildConfig, stdout, stderr io.W
 // runNativeBuild executes a `kind: publish` step via NativeBuild.
 func runNativeBuild(ctx context.Context, cfg CIExecConfig, step CIStep, _ string, stdoutW, stderrW io.Writer, _ publishExec) (int, error) {
 	build := nativeBuildConfig(cfg.Repo, step.Publish)
+	build.NoStepCache = cfg.NoCache
 	if err := NativeBuild(ctx, build, stdoutW, stderrW); err != nil {
 		return 1, err
 	}
