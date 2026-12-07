@@ -13,7 +13,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"syscall"
 
 	"github.com/containerd/containerd/v2/core/remotes"
 	"github.com/containerd/containerd/v2/core/remotes/docker"
@@ -313,6 +312,8 @@ type layerOwners map[string][2]int
 // www-data's; flattened to root, Laravel cannot write it and Invoice Ninja
 // never boots. A host without subuid delegation keeps the flattened tree, as
 // before, and says so.
+var applyOwnerList = spacenet.ApplyOwnerList
+
 func restoreLayerOwners(rootfs string, owners layerOwners) error {
 	var list strings.Builder
 	for p, ids := range owners {
@@ -336,7 +337,7 @@ func restoreLayerOwners(rootfs string, owners layerOwners) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	if err := spacenet.ApplyOwnerList(rootfs, f.Name()); err != nil {
+	if err := applyOwnerList(rootfs, f.Name()); err != nil {
 		if errors.Is(err, os.ErrPermission) {
 			fmt.Fprintf(os.Stderr, "[sklp] image files keep the operator as owner: %v\n", err)
 			return nil
@@ -394,6 +395,14 @@ func fetchLayerBlob(ctx context.Context, fetcher remotes.Fetcher, layer ocispec.
 // Removal is best-effort: a spent tarball that cannot be unlinked costs disk,
 // never correctness, and must not fail an extraction that already succeeded.
 func applyLayerBlob(ctx context.Context, rootfs, path string, owners layerOwners) error {
+	if err := extractLayer(ctx, rootfs, path, owners); err != nil {
+		return err
+	}
+	_ = os.Remove(path)
+	return nil
+}
+
+func extractLayer(ctx context.Context, rootfs, path string, owners layerOwners) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err
@@ -414,7 +423,6 @@ func applyLayerBlob(ctx context.Context, rootfs, path string, owners layerOwners
 	if _, err := archive.Apply(ctx, rootfs, dc, archive.WithNoSameOwner(), archive.WithFilter(filter)); err != nil {
 		return fmt.Errorf("apply layer %s: %w", filepath.Base(path), err)
 	}
-	_ = os.Remove(path)
 	return nil
 }
 
@@ -664,26 +672,33 @@ func readColonFile(path string) [][]string {
 	return out
 }
 
-// InstallLocalImage publishes a locally-built rootfs into the image store under
-// ref, so a deploy of that tag resolves through the cache-only fast path in
-// prepareImage instead of the registry. It is what makes `push: false` usable:
-// without it a built image has no name the runtime can resolve, and a host-less
-// ref normalises to docker.io/<ref>, which 401s.
-//
-// srcRootfs is copied, not moved: the caller's build work dir is removed when
-// the build returns.
-func InstallLocalImage(cacheRoot, ref, digest string, configJSON []byte, srcRootfs string) error {
+// InstallLocalImage publishes a locally-built image, read from the OCI layout
+// its build exported, into the image store under ref, so a deploy of that tag
+// resolves through the cache-only fast path in prepareImage instead of the
+// registry. It is what makes `push: false` usable: without it a built image has
+// no name the runtime can resolve, and a host-less ref normalises to
+// docker.io/<ref>, which 401s. The layers are extracted the way a pull extracts
+// them, so the installed rootfs keeps the owners a pushed image would.
+func InstallLocalImage(ctx context.Context, cacheRoot, ref, layoutDir, manifestDigest string, configJSON []byte) error {
 	normalized, err := normalizeRef(ref)
 	if err != nil {
 		return err
 	}
 	// The pull path keys rootfs/ and configs/ by the BARE hex digest; an
 	// "sha256:"-prefixed key writes a directory no overlay lowerdir will find.
-	digest = strings.TrimPrefix(digest, "sha256:")
+	digest := strings.TrimPrefix(manifestDigest, "sha256:")
+	blobs := filepath.Join(layoutDir, "blobs", "sha256")
+	raw, err := os.ReadFile(filepath.Join(blobs, digest))
+	if err != nil {
+		return fmt.Errorf("read image manifest: %w", err)
+	}
+	var manifest ocispec.Manifest
+	if err := json.Unmarshal(raw, &manifest); err != nil {
+		return fmt.Errorf("read image manifest: %w", err)
+	}
 	// prepareServiceImage resolves the rootfs from cache but then reads the
-	// image config from configs/<digest>.json — and goes to the registry when it
-	// is missing, which for a never-pushed ref is a 401. Installing the rootfs
-	// without the config only moves the failure one step later.
+	// image config from configs/<digest>.json, and goes to the registry when it
+	// is missing, which for a never-pushed ref is a 401.
 	if len(configJSON) > 0 {
 		cfgDir := filepath.Join(cacheRoot, "configs")
 		if err := os.MkdirAll(cfgDir, 0o755); err != nil {
@@ -694,13 +709,13 @@ func InstallLocalImage(cacheRoot, ref, digest string, configJSON []byte, srcRoot
 		}
 	}
 	if _, err := materializeRootfs(cacheRoot, digest, func(staging string) error {
-		if err := os.Remove(staging); err != nil {
-			return err
+		owners := layerOwners{}
+		for _, layer := range manifest.Layers {
+			if err := extractLayer(ctx, staging, filepath.Join(blobs, layer.Digest.Encoded()), owners); err != nil {
+				return err
+			}
 		}
-		if err := copyTree(srcRootfs, staging); err != nil {
-			return fmt.Errorf("copy rootfs: %w", err)
-		}
-		return nil
+		return restoreLayerOwners(staging, owners)
 	}); err != nil {
 		return err
 	}
@@ -725,108 +740,4 @@ func LocalImageInstalled(ref string) bool {
 	}
 	_, err = os.Stat(filepath.Join(root, "rootfs", dg, ".extracted"))
 	return err == nil
-}
-
-// copyTree copies a directory tree, preserving mode and symlinks. Ownership is
-// not preserved: a rootless build already produced the tree as the host uid,
-// which is what the runtime expects to bind-mount read-only.
-func copyTree(src, dst string) error {
-	// A rootless build writes the rootfs through a uid map, so an image that
-	// chowns to a non-root user (`chown postgres:postgres`, or an apk package
-	// shipping /etc/postgresql17) leaves directories owned by a subuid this
-	// process is not. Ownership — not mode — is what denies the walk below, so
-	// take the tree over first, then widen the modes a build may have narrowed.
-	// Each entry is still copied with its own recorded mode.
-	if err := subidChownTree(src); err != nil {
-		return err
-	}
-	if err := makeTraversable(src); err != nil {
-		return err
-	}
-	linked := map[uint64]string{}
-	return filepath.Walk(src, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(src, path)
-		if err != nil {
-			return err
-		}
-		target := filepath.Join(dst, rel)
-		switch {
-		case info.IsDir():
-			if err := os.MkdirAll(target, 0o700); err != nil {
-				return err
-			}
-			return os.Chmod(target, info.Mode()&(os.ModePerm|os.ModeSetuid|os.ModeSetgid|os.ModeSticky)|0o700)
-		case info.Mode()&os.ModeSymlink != 0:
-			link, err := os.Readlink(path)
-			if err != nil {
-				return err
-			}
-			return os.Symlink(link, target)
-		case info.Mode()&os.ModeNamedPipe != 0:
-			if err := syscall.Mkfifo(target, 0o600); err != nil {
-				return err
-			}
-			return os.Chmod(target, info.Mode().Perm())
-		case !info.Mode().IsRegular():
-			return nil
-		}
-		if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Nlink > 1 {
-			if first, seen := linked[st.Ino]; seen {
-				return os.Link(first, target)
-			}
-			linked[st.Ino] = target
-		}
-		in, err := os.Open(path)
-		if err != nil {
-			return err
-		}
-		defer in.Close()
-		out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, info.Mode().Perm()|0o200)
-		if err != nil {
-			return err
-		}
-		if _, err := io.Copy(out, in); err != nil {
-			out.Close()
-			return err
-		}
-		if err := out.Close(); err != nil {
-			return err
-		}
-		return os.Chmod(target, info.Mode()&(os.ModePerm|os.ModeSetuid|os.ModeSetgid|os.ModeSticky)|0o200)
-	})
-}
-
-// makeTraversable widens every directory under root to u+rwx so the copy walk
-// can read it, whatever uid the rootless build left it owned by. It cannot use
-// filepath.Walk: a directory missing u+x has to be chmod'd BEFORE anything can
-// descend into it, which is exactly what Walk would need to do first. Chmod
-// answers to ownership rather than to the mode, so widening works even where
-// reading does not. A directory we genuinely cannot chmod is left alone; the
-// copy walk reports it.
-func makeTraversable(dir string) error {
-	if info, err := os.Lstat(dir); err == nil && info.IsDir() && info.Mode().Perm()&0o700 != 0o700 {
-		_ = os.Chmod(dir, info.Mode().Perm()|0o700)
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		if os.IsPermission(err) {
-			return nil
-		}
-		return err
-	}
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		if e.Type()&os.ModeSymlink != 0 {
-			continue
-		}
-		if err := makeTraversable(filepath.Join(dir, e.Name())); err != nil {
-			return err
-		}
-	}
-	return nil
 }

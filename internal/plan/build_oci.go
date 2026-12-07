@@ -218,15 +218,7 @@ func NativeBuild(ctx context.Context, cfg NativeBuildConfig, stdout, stderr io.W
 		if rerr != nil {
 			return rerr
 		}
-		installRootfs := res.Rootfs
-		if res.EnterPID() > 0 {
-			installRootfs = filepath.Join(workRoot, "install-rootfs")
-			if err := res.CopyRootfsTo(installRootfs); err != nil {
-				fmt.Fprintf(stderr, "[sklp oci-build] install locally: %v\n", err)
-				return err
-			}
-		}
-		if err := space.InstallLocalImage(runtimeCache, imageRef, img.Manifest.Digest.String(), img.ConfigJSON, installRootfs); err != nil {
+		if err := space.InstallLocalImage(ctx, runtimeCache, imageRef, layout, img.Manifest.Digest.String(), img.ConfigJSON); err != nil {
 			fmt.Fprintf(stderr, "[sklp oci-build] install locally: %v\n", err)
 			return err
 		}
