@@ -138,6 +138,9 @@ func Clean(opts CleanOpts) (CleanResult, error) {
 				return res, fmt.Errorf("clean %s: %w", sub, err)
 			}
 		}
+		if err := subidRemoveAll(legacyRootfsDir(root)); err != nil {
+			return res, fmt.Errorf("clean legacy rootfs cache: %w", err)
+		}
 		res.RemovedBuildCaches = true
 	}
 
@@ -151,6 +154,24 @@ func Clean(opts CleanOpts) (CleanResult, error) {
 
 	cleanVolumes(root, opts, &res)
 	return res, nil
+}
+
+// legacyRootfsDir is where an earlier sklp extracted images, as
+// <sklp cache>/rootfs/sha256:<digest>. Nothing reads it any more: images now
+// live under the embedded runtime root, so the old tree and the extractions it
+// left half done only take disk.
+func legacyRootfsDir(root string) string {
+	return filepath.Join(filepath.Dir(root), "rootfs")
+}
+
+// HasLegacyRootfs reports whether the legacy image tree is still on disk.
+func HasLegacyRootfs() bool {
+	root, err := cacheRoot()
+	if err != nil {
+		return false
+	}
+	_, err = os.Stat(legacyRootfsDir(root))
+	return err == nil
 }
 
 // cleanVolumes walks the named volumes of every space and removes them when
