@@ -103,11 +103,22 @@ func CIConfig(f *RepoFacts) (yaml string, notes []string) {
 func ciToolchain(f *RepoFacts) map[string]string {
 	out := map[string]string{}
 	for _, l := range f.Languages {
-		if l.ToolchainVersion != "" {
+		switch {
+		case l.ToolchainVersion != "":
 			out[l.Lang] = l.ToolchainVersion
+		case l.Lang == "node":
+			out["node"] = "lts"
 		}
 		if (l.PackageManager == "pnpm" || l.PackageManager == "yarn" || l.PackageManager == "bun") && l.PackageManagerVersion != "" {
 			out[l.PackageManager] = l.PackageManagerVersion
+		}
+	}
+	for _, r := range f.TaskRunners {
+		switch r.Tool {
+		case "just":
+			out["just"] = "1"
+		case "task":
+			out["task"] = "3"
 		}
 	}
 	return out
@@ -141,7 +152,11 @@ func ciSteps(lang LanguageFacts, m ModuleFacts, scope, name string) []string {
 			pm = "npm"
 		}
 		run := nodeScript(pm, dir, "test")
-		add(dedupeTools([]string{"node", pm}), run)
+		tools := []string{"node"}
+		if pm == "pnpm" || pm == "yarn" || pm == "bun" {
+			tools = append(tools, pm)
+		}
+		add(tools, run)
 	case "rust":
 		add([]string{"rust"}, fmt.Sprintf("cd %s && cargo test", dir))
 	case "python":
@@ -245,8 +260,12 @@ func runnerCISteps(runners []TaskRunnerFacts) (steps, notes []string) {
 	}
 	if len(steps) > 0 {
 		notes = append(notes, fmt.Sprintf("steps reuse the targets of %s; they run on every change, add scopes to run them only where files changed", r.Path))
-		if tool, _, _ := strings.Cut(r.Tool, ":"); tool == "just" || tool == "task" || tool == "mise" {
-			notes = append(notes, tool+" must be installed in the runner: add it to .sklp/space.yaml")
+		if r.Tool == "mise" {
+			for _, t := range targets {
+				if r.Commands[t] == "" {
+					notes = append(notes, "mise task `"+t+"` has no single run command: replace `mise run "+t+"` with what it runs, mise is not installed in the runner")
+				}
+			}
 		}
 	}
 	return steps, notes

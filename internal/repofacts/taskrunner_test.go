@@ -96,8 +96,8 @@ func TestCIConfigPrefersACITarget(t *testing.T) {
 	if !strings.Contains(out, "run: just ci") || strings.Contains(out, "just test") {
 		t.Errorf("expected the single ci recipe:\n%s", out)
 	}
-	if !strings.Contains(strings.Join(notes, " "), "just must be installed") {
-		t.Errorf("notes should say just needs installing: %v", notes)
+	if !strings.Contains(out, `just: "1"`) {
+		t.Errorf("just should be in the toolchain:\n%s\nnotes: %v", out, notes)
 	}
 }
 
@@ -161,5 +161,63 @@ func TestRunnerPackagesAddMakeForAMakefile(t *testing.T) {
 	f := &RepoFacts{Makefile: &MakefileFacts{Path: "Makefile"}}
 	if got := runnerPackages(f); !reflect.DeepEqual(got, []string{"git", "ca-certificates", "make"}) {
 		t.Errorf("got %v", got)
+	}
+}
+
+func TestMiseTasksRunTheirOwnCommandWithTheDeclaredToolchain(t *testing.T) {
+	dir := mkRepo(t, map[string]string{
+		"pyproject.toml": "[project]\nname = \"x\"\n",
+		"mise.toml":      "[tools]\npython = \"3.12\"\n\n[tasks]\nlint = 'ruff check'\n\n[tasks.test]\nrun = \"python -m unittest\"\n\n[tasks.dev]\nrun = [\"a\", \"b\"]\n",
+	})
+	f, _ := Scan(dir)
+	out, _ := CIConfig(f)
+	for _, w := range []string{`python: "3.12"`, "run: ruff check", "run: python -m unittest"} {
+		if !strings.Contains(out, w) {
+			t.Errorf("missing %q:\n%s", w, out)
+		}
+	}
+	if strings.Contains(out, "mise run") {
+		t.Errorf("mise is not installed in the runner, its commands must be inlined:\n%s", out)
+	}
+	dev, _ := DevConfig(dir)
+	if !strings.Contains(dev, "run: mise run dev") {
+		t.Errorf("a multi-command task keeps mise run:\n%s", dev)
+	}
+}
+
+func TestToolVersionsFileFillsMissingVersions(t *testing.T) {
+	dir := mkRepo(t, map[string]string{
+		"go.mod":         "module x\n",
+		".tool-versions": "golang 1.25.3\nnodejs 22.1.0\n",
+		"package.json":   `{"scripts":{"test":"node --test"}}`,
+	})
+	f, _ := Scan(dir)
+	out, _ := CIConfig(f)
+	for _, w := range []string{`go: "1.25.3"`, `node: "22.1.0"`} {
+		if !strings.Contains(out, w) {
+			t.Errorf("missing %q:\n%s", w, out)
+		}
+	}
+}
+
+func TestNpmProjectGetsNodeWithoutAnNpmTool(t *testing.T) {
+	dir := mkRepo(t, map[string]string{"package.json": `{"scripts":{"test":"node --test"}}`})
+	f, _ := Scan(dir)
+	out, _ := CIConfig(f)
+	if !strings.Contains(out, `node: "lts"`) || !strings.Contains(out, "tools: [node]\n") {
+		t.Errorf("expected node lts and a node-only step:\n%s", out)
+	}
+}
+
+func TestGoVersionIsInstallable(t *testing.T) {
+	for mod, want := range map[string]string{
+		"module x\n\ngo 1.26\n":                        `go: "1.26.0"`,
+		"module x\n\ngo 1.26.3\n":                      `go: "1.26.3"`,
+		"module x\n\ngo 1.26\n\ntoolchain go1.26.11\n": `go: "1.26.11"`,
+	} {
+		f, _ := Scan(mkRepo(t, map[string]string{"go.mod": mod}))
+		if out, _ := CIConfig(f); !strings.Contains(out, want) {
+			t.Errorf("%q: missing %s:\n%s", mod, want, out)
+		}
 	}
 }

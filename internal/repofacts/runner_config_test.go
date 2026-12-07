@@ -90,15 +90,29 @@ func TestRunnerConfig_NoRegistryAddsNote(t *testing.T) {
 
 func TestRunnerConfig_GoTools(t *testing.T) {
 	f := &RepoFacts{
+		Root:         mkRepo(t, map[string]string{".golangci.yml": "version: \"2\"\n"}),
 		Languages:    []LanguageFacts{{Lang: "go", ToolchainVersion: "1.22"}},
 		Makefile:     &MakefileFacts{Path: "Makefile", Targets: []string{"lint", "test"}},
 		APIContracts: APIContracts{Tools: APIContractTools{Swag: true}},
 	}
 	yaml, _ := RunnerConfig(f)
-	for _, want := range []string{"golangci-lint", "swag"} {
+	for _, want := range []string{"golangci-lint@v2", "swag"} {
 		if !strings.Contains(yaml, want) {
 			t.Errorf("expected go_tool %q in:\n%s", want, yaml)
 		}
+	}
+}
+
+func TestRunnerConfig_ALintTargetAloneDoesNotImplyGolangciLint(t *testing.T) {
+	root := mkRepo(t, map[string]string{"Makefile": "lint:\n\tgo vet ./...\n"})
+	f := &RepoFacts{
+		Root:        root,
+		Languages:   []LanguageFacts{{Lang: "go", ToolchainVersion: "1.22"}},
+		Makefile:    &MakefileFacts{Path: "Makefile", Targets: []string{"lint"}},
+		TaskRunners: []TaskRunnerFacts{{Tool: "make", Path: "Makefile", Targets: []string{"lint"}}},
+	}
+	if yaml, _ := RunnerConfig(f); strings.Contains(yaml, "golangci-lint") {
+		t.Errorf("go vet is not golangci-lint:\n%s", yaml)
 	}
 }
 

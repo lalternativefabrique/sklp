@@ -89,8 +89,20 @@ func parseGoVersion(path string) string {
 	if err != nil {
 		return ""
 	}
-	if m := goVersionLineRe.FindSubmatch(raw); m != nil {
+	if m := goToolchainLineRe.FindSubmatch(raw); m != nil {
 		return strings.TrimSpace(string(m[1]))
 	}
+	if m := goVersionLineRe.FindSubmatch(raw); m != nil {
+		return installableGoVersion(strings.TrimSpace(string(m[1])))
+	}
 	return ""
+}
+
+var goToolchainLineRe = regexp.MustCompile(`(?m)^toolchain\s+go(\d+\.\d+\.\d+)\s*$`)
+
+func installableGoVersion(v string) string {
+	if strings.Count(v, ".") == 1 {
+		return v + ".0"
+	}
+	return v
 }

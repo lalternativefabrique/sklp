@@ -13,9 +13,10 @@ import (
 )
 
 type TaskRunnerFacts struct {
-	Tool    string   `json:"tool"`
-	Path    string   `json:"path"`
-	Targets []string `json:"targets,omitempty"`
+	Tool     string            `json:"tool"`
+	Path     string            `json:"path"`
+	Targets  []string          `json:"targets,omitempty"`
+	Commands map[string]string `json:"commands,omitempty"`
 }
 
 var ciTargetOrder = []string{"lint", "check", "typecheck", "vet", "test"}
@@ -46,7 +47,10 @@ func detectTaskRunners(root, nodePM string) []TaskRunnerFacts {
 	}
 	for _, name := range []string{"mise.toml", ".mise.toml"} {
 		if p := filepath.Join(root, name); isFile(p) {
-			add("mise", name, parseMiseTasks(p))
+			targets, commands := parseMiseTasks(p)
+			if len(targets) > 0 {
+				out = append(out, TaskRunnerFacts{Tool: "mise", Path: name, Targets: targets, Commands: commands})
+			}
 			break
 		}
 	}
@@ -82,6 +86,9 @@ func (r TaskRunnerFacts) Command(target string) string {
 	case "task":
 		return "task " + target
 	case "mise":
+		if cmd := r.Commands[target]; cmd != "" {
+			return cmd
+		}
 		return "mise run " + target
 	case "deno":
 		return "deno task " + target
@@ -96,10 +103,15 @@ func (r TaskRunnerFacts) Command(target string) string {
 func (r TaskRunnerFacts) Tools() []string {
 	tool, pm, _ := strings.Cut(r.Tool, ":")
 	switch tool {
+	case "just", "task":
+		return nil
 	case "deno":
 		return []string{"deno"}
 	case "turbo", "nx":
-		return dedupeTools([]string{"node", pm})
+		if pm == "pnpm" || pm == "yarn" || pm == "bun" {
+			return []string{"node", pm}
+		}
+		return []string{"node"}
 	}
 	return nil
 }
@@ -219,33 +231,104 @@ func parseTaskfileTasks(path string) []string {
 
 var (
 	miseTaskTableRe = regexp.MustCompile(`^\[tasks\.("?)([A-Za-z0-9:_-]+)("?)\]`)
-	miseTaskKeyRe   = regexp.MustCompile(`^("?)([A-Za-z0-9:_-]+)("?)\s*=`)
+	miseTaskKeyRe   = regexp.MustCompile(`^("?)([A-Za-z0-9:_-]+)("?)\s*=\s*(.*)$`)
+	tomlStringRe    = regexp.MustCompile(`^"((?:[^"\\]|\\.)*)"\s*(#.*)?$|^'([^']*)'\s*(#.*)?$`)
 )
 
-func parseMiseTasks(path string) []string {
+func tomlString(v string) (string, bool) {
+	m := tomlStringRe.FindStringSubmatch(strings.TrimSpace(v))
+	if m == nil {
+		return "", false
+	}
+	if m[1] != "" {
+		return strings.ReplaceAll(m[1], `\"`, `"`), true
+	}
+	return m[3], true
+}
+
+func parseMiseTasks(path string) ([]string, map[string]string) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	defer f.Close()
 	var out []string
+	commands := map[string]string{}
 	seen := map[string]bool{}
-	inTasks := false
+	inTasks, table := false, ""
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
 		if strings.HasPrefix(line, "[") {
-			inTasks = line == "[tasks]"
-			if m := miseTaskTableRe.FindStringSubmatch(line); m != nil && !seen[m[2]] {
-				seen[m[2]] = true
-				out = append(out, m[2])
+			inTasks, table = line == "[tasks]", ""
+			if m := miseTaskTableRe.FindStringSubmatch(line); m != nil {
+				table = m[2]
+				if !seen[table] {
+					seen[table] = true
+					out = append(out, table)
+				}
 			}
 			continue
 		}
-		if inTasks {
-			if m := miseTaskKeyRe.FindStringSubmatch(line); m != nil && !seen[m[2]] {
+		m := miseTaskKeyRe.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		switch {
+		case inTasks:
+			if !seen[m[2]] {
 				seen[m[2]] = true
 				out = append(out, m[2])
+			}
+			if cmd, ok := tomlString(m[4]); ok {
+				commands[m[2]] = cmd
+			}
+		case table != "" && m[2] == "run":
+			if cmd, ok := tomlString(m[4]); ok {
+				commands[table] = cmd
+			}
+		}
+	}
+	return out, commands
+}
+
+func declaredToolVersions(root string) map[string]string {
+	out := map[string]string{}
+	alias := map[string]string{"nodejs": "node", "golang": "go"}
+	set := func(name, version string) {
+		if a, ok := alias[name]; ok {
+			name = a
+		}
+		if version != "" && out[name] == "" {
+			out[name] = version
+		}
+	}
+	for _, name := range []string{"mise.toml", ".mise.toml"} {
+		raw, err := os.ReadFile(filepath.Join(root, name))
+		if err != nil {
+			continue
+		}
+		inTools := false
+		for _, line := range strings.Split(string(raw), "\n") {
+			line = strings.TrimSpace(line)
+			if strings.HasPrefix(line, "[") {
+				inTools = line == "[tools]"
+				continue
+			}
+			if !inTools {
+				continue
+			}
+			if m := miseTaskKeyRe.FindStringSubmatch(line); m != nil {
+				if v, ok := tomlString(m[4]); ok {
+					set(m[2], v)
+				}
+			}
+		}
+	}
+	if raw, err := os.ReadFile(filepath.Join(root, ".tool-versions")); err == nil {
+		for _, line := range strings.Split(string(raw), "\n") {
+			if fields := strings.Fields(line); len(fields) >= 2 && !strings.HasPrefix(fields[0], "#") {
+				set(fields[0], fields[1])
 			}
 		}
 	}
