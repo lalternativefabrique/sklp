@@ -31,6 +31,9 @@ type builtImage struct {
 			ExposedPorts map[string]struct{}
 			StopSignal   string
 			OnBuild      []string
+			User         string
+			Env          []string
+			WorkingDir   string
 		} `json:"config"`
 	}
 }

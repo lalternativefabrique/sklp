@@ -209,11 +209,8 @@ func TestRunStage_DeclaredArgStillExpandsInRun(t *testing.T) {
 	assertRunContains(t, cmds, "echo skt-linux-amd64")
 }
 
-// A base-image env key is a name the builder knows about, so it is expanded at
-// build time (to "", since base env does not join the expansion table) rather
-// than leaking through to the shell as a literal ${BASEVAR}.
-func TestRunStage_BaseEnvNameIsDeclared(t *testing.T) {
+func TestRunStage_BaseEnvExpandsToItsValue(t *testing.T) {
 	cmds, _, _ := runStageRecordingEnv(t, "FROM scratch\n"+
 		"RUN echo [${BASEVAR}]\n", nil, []string{"BASEVAR=frombase"})
-	assertRunContains(t, cmds, "echo []")
+	assertRunContains(t, cmds, "echo [frombase]")
 }

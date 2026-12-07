@@ -429,6 +429,13 @@ func runStage(ctx context.Context, df *parse.Dockerfile, stageRootfs []string, i
 	// vars is this stage's build-time variable table (in-scope ARG + ENV values)
 	// used to expand ${VAR}/$VAR in instruction arguments.
 	vars := parse.Vars{}
+	envNames := map[string]bool{}
+	for _, e := range baseEnv {
+		if k, v, ok := strings.Cut(e, "="); ok {
+			vars[k] = v
+			envNames[k] = true
+		}
+	}
 	// declared holds every name the Dockerfile knows about, whether or not it is
 	// in scope here. A name in vars expands to its value; a declared name absent
 	// from vars expands to "" (an unredeclared global ARG, Docker semantics); a
@@ -475,6 +482,7 @@ func runStage(ctx context.Context, df *parse.Dockerfile, stageRootfs []string, i
 		if in.Op == parse.OpArg {
 			name, def, hasDefault := parse.ParseArg(in.Args)
 			switch {
+			case envNames[name]:
 			case opts.BuildArgs[name] != "":
 				vars[name] = opts.BuildArgs[name]
 			case hasDefault:
@@ -560,6 +568,7 @@ func runStage(ctx context.Context, df *parse.Dockerfile, stageRootfs []string, i
 			for _, e := range parse.ParseEnv(in.Args) {
 				// ENV joins the variable table so later instructions can ${VAR} it.
 				vars[e.Key] = e.Value
+				envNames[e.Key] = true
 				declared[e.Key] = true
 				res.Env = upsertEnv(res.Env, e.Key, e.Value)
 			}
@@ -937,13 +946,15 @@ func copyInto(fs stageFS, srcAbs, dstAbs, dstDecl, ctxRoot string, ig *parse.Ign
 	//   - a FILE source with dst ending in "/": the file lands at dst/<basename>.
 	//   - a FILE source with an exact dst: copied to that exact path.
 	if fi.IsDir() {
+		_, err := os.Lstat(dstAbs)
+		dstExisted := !os.IsNotExist(err)
 		if err := fs.mkdirAll(dstAbs); err != nil {
 			return err
 		}
 		if ig != nil {
-			return copyTreeFiltered(fs, srcAbs, dstAbs, ctxRoot, ig, scratch)
+			return copyTreeFiltered(fs, srcAbs, dstAbs, dstExisted, ctxRoot, ig, scratch)
 		}
-		return fs.cpA(srcAbs+"/.", dstAbs)
+		return copyDirContents(fs, srcAbs, dstAbs, dstExisted)
 	}
 	// File source.
 	target := dstAbs
@@ -962,7 +973,7 @@ func copyInto(fs stageFS, srcAbs, dstAbs, dstDecl, ctxRoot string, ig *parse.Ign
 // .dockerignore matches (relative to ctxRoot); an ignored directory is pruned.
 // The kept tree is staged in scratch first, so the copy into the stage goes
 // through fs like any other and reaches directories an image user owns.
-func copyTreeFiltered(fs stageFS, src, dst, ctxRoot string, ig *parse.Ignorer, scratch string) error {
+func copyTreeFiltered(fs stageFS, src, dst string, dstExisted bool, ctxRoot string, ig *parse.Ignorer, scratch string) error {
 	stage, err := os.MkdirTemp(scratch, "ctx-")
 	if err != nil {
 		return err
@@ -1009,7 +1020,28 @@ func copyTreeFiltered(fs stageFS, src, dst, ctxRoot string, ig *parse.Ignorer, s
 			return err
 		}
 	}
-	return fs.cpA(stage+"/.", dst)
+	return copyDirContents(fs, stage, dst, dstExisted)
+}
+
+// copyDirContents copies the entries of src into dst. `cp -a src/. dst` would
+// also stamp src's own owner and mode on dst, so a dst that already existed
+// gets only the entries and keeps its metadata, as Docker's COPY does.
+func copyDirContents(fs stageFS, src, dst string, dstExisted bool) error {
+	if !dstExisted {
+		return fs.cpA(src+"/.", dst)
+	}
+	entries, err := os.ReadDir(src)
+	if err != nil {
+		return err
+	}
+	if len(entries) == 0 {
+		return nil
+	}
+	args := make([]string, 0, len(entries)+1)
+	for _, e := range entries {
+		args = append(args, filepath.Join(src, e.Name()))
+	}
+	return fs.cpA(append(args, dst)...)
 }
 
 // contextRel turns an absolute path under ctxRoot into a slash, context-relative
