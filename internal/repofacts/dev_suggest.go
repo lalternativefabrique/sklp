@@ -18,7 +18,7 @@ type SuggestedService struct {
 	Name      string          `yaml:"-"`
 	Run       string          `yaml:"run"`
 	Workdir   string          `yaml:"workdir,omitempty"`
-	Ports     []string        `yaml:"ports,omitempty"`
+	Port      int             `yaml:"port,omitempty"`
 	DependsOn []string        `yaml:"depends_on,omitempty"`
 	Optional  bool            `yaml:"optional,omitempty"`
 	Ready     *SuggestedReady `yaml:"ready,omitempty"`
@@ -187,18 +187,18 @@ func suggestForRunnable(r RunnableFacts) (SuggestedService, bool) {
 	case r.Lang == "node" && r.DevServer != nil:
 		ds := r.DevServer
 		svc.Run = withArgs(r.PackageManager, r.Entrypoint, ds.BindFlags)
-		svc.Ports = []string{fmt.Sprintf("%d:%d", ds.Port, ds.Port)}
+		svc.Port = ds.Port
 		svc.Ready = &SuggestedReady{TCP: fmt.Sprintf("localhost:%d", ds.Port), Timeout: "120s"}
-		svc.Notes = []string{ds.Framework + " dev server bound to 0.0.0.0 and published on its default port"}
+		svc.Notes = []string{ds.Framework + " dev server bound to 0.0.0.0 on its default port"}
 	case r.Lang == "node":
-		svc.Notes = []string{"dev server not recognised: make it listen on 0.0.0.0 and add ports: [\"<port>:<port>\"], or the host never reaches it"}
+		svc.Notes = []string{"dev server not recognised: make it listen on 0.0.0.0 and add port: <port>, or the host never reaches it"}
 	case r.Lang == "python":
 		svc.Run += " --host 0.0.0.0 --port 8000"
-		svc.Ports = []string{"8000:8000"}
+		svc.Port = 8000
 		svc.Ready = &SuggestedReady{HTTP: "http://localhost:8000/health", Timeout: "60s"}
 		svc.Notes = []string{"ready endpoint guessed — verify against your code"}
 	case r.Lang == "go":
-		svc.Ports = []string{"8080:8080"}
+		svc.Port = 8080
 		svc.Ready = &SuggestedReady{HTTP: "http://localhost:8080/health", Timeout: "60s"}
 		svc.Notes = []string{"port + ready endpoint guessed: the server must listen on 0.0.0.0:8080 — verify against your code"}
 	}

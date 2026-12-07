@@ -30,6 +30,19 @@ func TestRunnerConfig_NodeLtsFallbackWhenPMButNoNodeVersion(t *testing.T) {
 	}
 }
 
+func TestRunnerConfig_NpmProjectWithNoPinStillGetsNode(t *testing.T) {
+	f := &RepoFacts{Languages: []LanguageFacts{{Lang: "node", PackageManager: "npm"}}}
+	yaml, notes := RunnerConfig(f)
+	if !strings.Contains(yaml, `node: "lts"`) {
+		t.Errorf("an npm project's space must bake node, got:\n%s", yaml)
+	}
+	for _, n := range notes {
+		if strings.Contains(n, "no language version pin") {
+			t.Errorf("node lts was baked, yet init still asks for a pin: %q", n)
+		}
+	}
+}
+
 func TestRunnerConfig_MapsToolchainAndRegistry(t *testing.T) {
 	f := &RepoFacts{
 		Registry: "rg.fr-par.scw.cloud/acme",
