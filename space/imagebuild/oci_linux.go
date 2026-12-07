@@ -311,7 +311,10 @@ func buildImageConfig(res Result, target platform.Platform, diffID digest.Digest
 			DiffIDs: []digest.Digest{diffID},
 		},
 	}
-	created := buildCreatedTime()
+	created := res.Created
+	if created.IsZero() {
+		created = buildCreatedTime()
+	}
 	img.Created = &created
 	return imageWithHealth{Image: img, Config: configWithHealth{ImageConfig: img.Config, Healthcheck: res.Health, OnBuild: res.OnBuild, Shell: res.Shell}}
 }

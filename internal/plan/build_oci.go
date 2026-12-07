@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -197,6 +198,7 @@ func NativeBuild(ctx context.Context, cfg NativeBuildConfig, stdout, stderr io.W
 		return err
 	}
 	defer res.Close()
+	res.Created = sourceCommitTime(cfg.ContextDir)
 
 	layout := filepath.Join(workRoot, "oci")
 	img, err := imagebuild.ExportImage(ctx, res, layout)
@@ -573,4 +575,22 @@ func waitRollout(ctx context.Context, repo, image string, stdout, stderr io.Writ
 
 func init() {
 	localImageInstalled = space.LocalImageInstalled
+}
+
+// sourceCommitTime is HEAD's commit time for the repo holding dir, so a
+// rebuild of the same commit produces the same image config. Zero when
+// SOURCE_DATE_EPOCH is set (the caller pinned it) or dir is not in a git repo.
+func sourceCommitTime(dir string) time.Time {
+	if os.Getenv("SOURCE_DATE_EPOCH") != "" {
+		return time.Time{}
+	}
+	out, err := exec.Command("git", "-C", dir, "show", "-s", "--format=%ct", "HEAD").Output()
+	if err != nil {
+		return time.Time{}
+	}
+	sec, err := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64)
+	if err != nil {
+		return time.Time{}
+	}
+	return time.Unix(sec, 0).UTC()
 }

@@ -124,6 +124,9 @@ type Result struct {
 	Volumes    []string
 	StopSignal string
 	OnBuild    []string
+	// Created is the image config .created; zero falls back to
+	// SOURCE_DATE_EPOCH, then the build time.
+	Created time.Time
 
 	holder *stageHolder
 	merged string
