@@ -65,10 +65,10 @@ func initDevSkill(v Vars) Skill {
 	b.WriteString("    oneshot: true          # runs to exit 0, then unblocks dependents; never give a oneshot a ready: block\n")
 	b.WriteString("  web:\n")
 	b.WriteString("    run: <dev cmd> --host 0.0.0.0 --port <p>  # bind 0.0.0.0, NOT localhost (vite/next default to loopback → unreachable from the host)\n")
-	b.WriteString("    ports: [\"<p>:<p>\"]   # publish so the browser opens http://localhost:<p>\n")
+	b.WriteString("    port: <p>              # the port it listens on: sklp dev exposes it as http://web.<stack>.localhost:<mux port>\n")
 	b.WriteString("    depends_on: [migrate]\n")
 	b.WriteString("```\n\n")
-	b.WriteString("A `run:` web service MUST bind `0.0.0.0` and declare `ports:` to be reachable from the host browser — each service has its own netns reached by bridge IP, so a localhost-only bind never goes ready. ")
+	b.WriteString("A `run:` web service MUST bind `0.0.0.0` and declare `port:` to be reachable from the host browser: sklp dev prints its address (`↥ web → http://web.<stack>.localhost:<mux port>`), never localhost:<p>, so parallel stacks never collide. `ports:` is only honoured on an `image:` service. Each service has its own netns reached by bridge IP, so a localhost-only bind never goes ready. ")
 	b.WriteString("Validate with `sklp dev stack --validate` BEFORE finishing — it catches a missing `kind:`, bad `depends_on`, and probe typos. Do not invent services the repo has no evidence for.")
 	return Skill{
 		Name:        "init-dev",

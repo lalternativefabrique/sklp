@@ -103,7 +103,7 @@ func TestFullstackTranslation(t *testing.T) {
 		"DATABASE_URL: postgres://app:secret@postgres:5432/app",
 		"LOG_LEVEL: debug",
 		"http: /healthz",
-		"log: database system is ready to accept connections",
+		"tcp: localhost:5432",
 		"oneshot: true",
 		"optional: true",
 		"run: npm run dev",

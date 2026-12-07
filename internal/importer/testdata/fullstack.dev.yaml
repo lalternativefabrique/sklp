@@ -13,7 +13,7 @@ env_files:
 services:
   # import: ports: host port 5433 (container 5432) is not bound by sklp dev: reach it with `sklp dev forward app postgres:5432 5433`
   # TODO(import): volumes: ./db/init.sql:/docker-entrypoint-initdb.d/init.sql is a host bind mount, and sklp only mounts named volumes. For init scripts: bake them into an image (`FROM postgres:16-alpine` + `COPY db/init.sql /docker-entrypoint-initdb.d/init.sql`), or run them from a oneshot run: service that depends on this one (e.g. `psql "$DATABASE_URL" -f db/init.sql`)
-  # import: healthcheck: `pg_isready -U app` replaced by the log line "database system is ready to accept connections": sklp dev cannot exec into the container
+  # import: healthcheck: `pg_isready -U app` replaced by a TCP probe on port 5432: on its first start the image runs a setup server that prints its ready line on the socket alone, and only the real server opens the port
   # import: restart: dropped: sklp dev does not restart a crashed service; the stack reports it
   postgres:
     image: postgres:16-alpine
@@ -27,7 +27,7 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
     ready:
-      log: database system is ready to accept connections
+      tcp: localhost:5432
       timeout: 50s
 
   redis:

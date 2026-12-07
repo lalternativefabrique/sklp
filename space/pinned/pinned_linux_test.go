@@ -10,7 +10,12 @@ import (
 	"time"
 )
 
-func startFromDyingThread(t *testing.T, start func(*exec.Cmd) error) *exec.Cmd {
+type child struct {
+	cmd    *exec.Cmd
+	exited chan struct{}
+}
+
+func startFromDyingThread(t *testing.T, start func(*exec.Cmd) error) child {
 	t.Helper()
 	cmd := exec.Command("sleep", "30")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
@@ -22,15 +27,15 @@ func startFromDyingThread(t *testing.T, start func(*exec.Cmd) error) *exec.Cmd {
 	if err := <-errCh; err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
-	return cmd
+	c := child{cmd: cmd, exited: make(chan struct{})}
+	go func() { _ = cmd.Wait(); close(c.exited) }()
+	t.Cleanup(func() { _ = cmd.Process.Kill(); <-c.exited })
+	return c
 }
 
-func exitedWithin(cmd *exec.Cmd, d time.Duration) bool {
-	done := make(chan struct{})
-	go func() { _ = cmd.Wait(); close(done) }()
+func exitedWithin(c child, d time.Duration) bool {
 	select {
-	case <-done:
+	case <-c.exited:
 		return true
 	case <-time.After(d):
 		return false
@@ -48,8 +53,8 @@ func TestPlainStartDiesWithItsThread(t *testing.T) {
 
 func TestStartSurvivesTheCallingThread(t *testing.T) {
 	for range 5 {
-		if cmd := startFromDyingThread(t, Start); exitedWithin(cmd, 500*time.Millisecond) {
-			t.Fatalf("child started by Start died with the thread that called it: %v", cmd.ProcessState)
+		if c := startFromDyingThread(t, Start); exitedWithin(c, 500*time.Millisecond) {
+			t.Fatalf("child started by Start died with the thread that called it: %v", c.cmd.ProcessState)
 		}
 	}
 }

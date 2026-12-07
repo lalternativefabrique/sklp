@@ -95,6 +95,7 @@ kind: pipeline
 steps:
   - name: hello
     run: echo hello-remote
+    cache: true
 `
 
 func TestRunPipeline_NoRemoteCacheSkipsBothLookupAndPush(t *testing.T) {

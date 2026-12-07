@@ -49,6 +49,7 @@ func initCommand() cli.Command {
 			{Name: "yes", Type: cli.BoolFlag, Usage: "non-interactive: skip the agent prompt and write the deterministic baseline"},
 			{Name: "agent", Type: cli.StringFlag, Usage: "skip detection and install skills for this assistant (claude|cursor|codex|vibe|zed|cline); 'none' forces the deterministic baseline"},
 			{Name: "no-run", Type: cli.BoolFlag, Usage: "install skills but do NOT hand off to the agent; just print how to run them"},
+			{Name: "only", Type: cli.StringFlag, Usage: "with the deterministic baseline: write only what this use needs; 'dev' writes the space recipe and <stack>/dev.yaml, with no CI draft"},
 			{Name: "ascii", Type: cli.BoolFlag, Usage: "use ASCII fallback glyphs instead of UTF-8 symbols"},
 			{Name: "from", Type: cli.StringFlag, Usage: "only import an existing setup into .sklp and list the manual actions left: 'compose' (compose.yaml / docker-compose.yml) or 'k8s' (Kubernetes manifests or kustomizations)"},
 			{Name: "to", Type: cli.StringFlag, Usage: "what the import writes: 'dev' (<stack>/dev.yaml, compose + its override; the compose default) or 'deploy' (the production <stack>/deploy.yaml; compose + compose.prod.yaml, and the only target of k8s)"},
@@ -71,14 +72,19 @@ func initCommand() cli.Command {
 				fmt.Fprintf(os.Stderr, "sklp init: -from %q: want compose or k8s\n", from)
 				return 2
 			}
-			return runInit(repoAbs, args.String("agent"), args.String("stack"),
+			only := args.String("only")
+			if only != "" && only != "dev" {
+				fmt.Fprintf(os.Stderr, "sklp init: -only %q: want dev\n", only)
+				return 2
+			}
+			return runInit(repoAbs, args.String("agent"), args.String("stack"), only == "dev",
 				args.Bool("force"), args.Bool("yes"), args.Bool("no-run"), args.Bool("ascii"))
 		},
 	}
 }
 
 // runInit is the init verb core. It returns the process exit code.
-func runInit(repoAbs, agentFlag, stack string, force, yes, noRun, ascii bool) int {
+func runInit(repoAbs, agentFlag, stack string, devOnly, force, yes, noRun, ascii bool) int {
 	rep := reporter.New(os.Stderr, reporter.Options{ASCII: ascii})
 	rep.Header("sklp init")
 	rep.SubAction("project    " + repoAbs)
@@ -87,8 +93,8 @@ func runInit(repoAbs, agentFlag, stack string, force, yes, noRun, ascii bool) in
 	// else (in -yes mode) the baseline.
 	chosen, useBaseline := resolveInitAgent(repoAbs, agentFlag, yes)
 
-	if useBaseline {
-		if err := writeBaseline(repoAbs, stack, force, rep); err != nil {
+	if useBaseline || devOnly {
+		if err := writeBaseline(repoAbs, stack, devOnly, force, rep); err != nil {
 			fmt.Fprintf(os.Stderr, "sklp init: %v\n", err)
 			return 1
 		}
@@ -343,7 +349,7 @@ func installAgentSkills(repoAbs string, target skillgen.Target, force, willHandO
 // tasks/ci.yaml.draft. ci is a .draft so the operator reviews before it
 // becomes the live contract; config + dev are written directly because
 // `sklp dev stack --validate` / `sklp runner build` are the review step.
-func writeBaseline(repoAbs, stack string, force bool, rep reporter.Reporter) error {
+func writeBaseline(repoAbs, stack string, devOnly, force bool, rep reporter.Reporter) error {
 	rep.SubAction("mode       deterministic baseline (no assistant)")
 	rep.StepStarted("scanning project")
 	start := time.Now()
@@ -361,10 +367,10 @@ func writeBaseline(repoAbs, stack string, force bool, rep reporter.Reporter) err
 		draft bool
 	}
 	configYAML, configNotes := repofacts.RunnerConfig(facts)
-	ciYAML, ciNotes := repofacts.CIConfig(facts)
-	arts := []artifact{
-		{rel: filepath.Join(".sklp", "space.yaml"), yaml: configYAML, notes: configNotes},
-		{rel: filepath.Join(".sklp", "pipelines", "ci.yaml.draft"), yaml: ciYAML, notes: ciNotes, draft: true},
+	arts := []artifact{{rel: filepath.Join(".sklp", "space.yaml"), yaml: configYAML, notes: configNotes}}
+	if !devOnly {
+		ciYAML, ciNotes := repofacts.CIConfig(facts)
+		arts = append(arts, artifact{rel: filepath.Join(".sklp", "pipelines", "ci.yaml.draft"), yaml: ciYAML, notes: ciNotes, draft: true})
 	}
 	imp, err := importCompose(repoAbs, stack, force)
 	if err != nil {
@@ -402,6 +408,9 @@ func writeBaseline(repoAbs, stack string, force bool, rep reporter.Reporter) err
 	hints := []reporter.FinalField{
 		{Label: "next", Value: "review · sklp dev stack --validate · sklp run ci"},
 		{Label: "tip", Value: "rename pipelines/ci.yaml.draft → ci.yaml when ready"},
+	}
+	if devOnly {
+		hints = []reporter.FinalField{{Label: "next", Value: "review · sklp dev stack --validate"}}
 	}
 	rep.Finalize("INIT", reporter.StatusPassed, time.Since(start), nil, hints)
 	for _, n := range reviewNotes {
