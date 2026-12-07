@@ -927,17 +927,31 @@ var (
 	knownReadyLog = []struct {
 		match []string
 		log   string
+		// setupPort is the port of an image whose first start runs a setup
+		// server on its socket only, printing log too: the port opens with
+		// the real server alone.
+		setupPort int
 	}{
-		{[]string{"postgres", "postgis", "timescaledb", "timescaledb-ha", "pgvector", "supabase/postgres", "paradedb"}, "database system is ready to accept connections"},
-		{[]string{"mysql", "mariadb", "percona"}, "ready for connections"},
-		{[]string{"redis", "valkey", "redis-stack", "redis-stack-server", "keydb"}, "Ready to accept connections"},
-		{[]string{"mongo"}, "Waiting for connections"},
-		{[]string{"nats"}, "Server is ready"},
-		{[]string{"rabbitmq"}, "Server startup complete"},
+		{[]string{"postgres", "postgis", "timescaledb", "timescaledb-ha", "pgvector", "supabase/postgres", "paradedb"}, "database system is ready to accept connections", 5432},
+		{[]string{"mysql", "mariadb", "percona"}, "ready for connections", 3306},
+		{[]string{"redis", "valkey", "redis-stack", "redis-stack-server", "keydb"}, "Ready to accept connections", 0},
+		{[]string{"mongo"}, "Waiting for connections", 0},
+		{[]string{"nats"}, "Server is ready", 0},
+		{[]string{"rabbitmq"}, "Server startup complete", 0},
 	}
 )
 
 func imageLogPattern(image string) string {
+	log, _ := knownImage(image)
+	return log
+}
+
+func imageSetupPort(image string) int {
+	_, port := knownImage(image)
+	return port
+}
+
+func knownImage(image string) (string, int) {
 	ref := image
 	if at := strings.Index(ref, "@"); at >= 0 {
 		ref = ref[:at]
@@ -953,11 +967,11 @@ func imageLogPattern(image string) string {
 	for _, k := range knownReadyLog {
 		for _, m := range k.match {
 			if base == m || strings.HasSuffix(ref, "/"+m) || ref == m {
-				return k.log
+				return k.log, k.setupPort
 			}
 		}
 	}
-	return ""
+	return "", 0
 }
 
 func (t *translator) healthcheck(s *devService, v any) {
@@ -993,6 +1007,11 @@ func (t *translator) healthcheck(s *devService, v any) {
 		s.note(Info, "healthcheck", "`%s` imported as an HTTP probe (2xx expected)", test)
 		return
 	}
+	if port := s.setupSafePort(); port > 0 {
+		s.healthProbe = &devReady{tcp: fmt.Sprintf("localhost:%d", port), timeout: timeout}
+		s.note(Info, "healthcheck", "`%s` replaced by a TCP probe on port %d: on its first start the image runs a setup server that prints its ready line on the socket alone, and only the real server opens the port", test, port)
+		return
+	}
 	if s.image != "" {
 		if logLine := imageLogPattern(s.image); logLine != "" {
 			s.healthProbe = &devReady{log: logLine, timeout: timeout}
@@ -1006,6 +1025,19 @@ func (t *translator) healthcheck(s *devService, v any) {
 		return
 	}
 	s.note(Manual, "healthcheck", "`%s` cannot run under sklp dev and the service has no port: set ready.log to the line the service prints once ready", test)
+}
+
+// setupSafePort is the port that opens only once an image with a first-start
+// setup server really serves: the service's own port, else the image's.
+func (s *devService) setupSafePort() int {
+	if s.image == "" {
+		return 0
+	}
+	port := imageSetupPort(s.image)
+	if port > 0 && s.port > 0 {
+		port = s.port
+	}
+	return port
 }
 
 func healthTest(v any) string {
@@ -1153,6 +1185,8 @@ func (t *translator) readiness() {
 		switch {
 		case s.healthProbe != nil:
 			s.ready = s.healthProbe
+		case s.setupSafePort() > 0:
+			s.ready = &devReady{tcp: fmt.Sprintf("localhost:%d", s.setupSafePort()), timeout: "60s"}
 		case s.image != "" && imageLogPattern(s.image) != "":
 			s.ready = &devReady{log: imageLogPattern(s.image), timeout: "60s"}
 		case s.port > 0:
