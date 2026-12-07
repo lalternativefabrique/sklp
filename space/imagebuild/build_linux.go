@@ -429,6 +429,13 @@ func runStage(ctx context.Context, df *parse.Dockerfile, stageRootfs []string, i
 	// vars is this stage's build-time variable table (in-scope ARG + ENV values)
 	// used to expand ${VAR}/$VAR in instruction arguments.
 	vars := parse.Vars{}
+	envNames := map[string]bool{}
+	for _, e := range baseEnv {
+		if k, v, ok := strings.Cut(e, "="); ok {
+			vars[k] = v
+			envNames[k] = true
+		}
+	}
 	// declared holds every name the Dockerfile knows about, whether or not it is
 	// in scope here. A name in vars expands to its value; a declared name absent
 	// from vars expands to "" (an unredeclared global ARG, Docker semantics); a
@@ -475,6 +482,7 @@ func runStage(ctx context.Context, df *parse.Dockerfile, stageRootfs []string, i
 		if in.Op == parse.OpArg {
 			name, def, hasDefault := parse.ParseArg(in.Args)
 			switch {
+			case envNames[name]:
 			case opts.BuildArgs[name] != "":
 				vars[name] = opts.BuildArgs[name]
 			case hasDefault:
@@ -560,6 +568,7 @@ func runStage(ctx context.Context, df *parse.Dockerfile, stageRootfs []string, i
 			for _, e := range parse.ParseEnv(in.Args) {
 				// ENV joins the variable table so later instructions can ${VAR} it.
 				vars[e.Key] = e.Value
+				envNames[e.Key] = true
 				declared[e.Key] = true
 				res.Env = upsertEnv(res.Env, e.Key, e.Value)
 			}
