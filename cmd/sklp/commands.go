@@ -47,6 +47,7 @@ func rootCommand() cli.Command {
 			registryCommand(),
 			imageWatchCommand(),
 			issueCommand(),
+			watchCommand(),
 			projectCommand(),
 			whoamiCommand(),
 			agentsMDCommand(),
