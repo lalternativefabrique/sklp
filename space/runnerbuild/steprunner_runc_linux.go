@@ -316,13 +316,13 @@ func (r RuncStepRunner) ExecSteps(ctx context.Context, rootfsDir string, steps [
 // about which — the compiler diagnostic that explains it is in the step log,
 // and the pipeline only ever surfaces the error.
 func withStepTail(err error, log string) error {
-	t := &tailBuffer{max: 2000}
+	t := &tailBuffer{max: 4000}
 	_, _ = t.Write([]byte(log))
-	tail := strings.TrimSpace(t.String())
-	if tail == "" {
+	detail := t.failureDetail()
+	if detail == "" {
 		return err
 	}
-	return fmt.Errorf("%w: %s", err, tail)
+	return fmt.Errorf("%w: %s", err, detail)
 }
 
 // exitFilePath is where the step script writes its exit code, on a bundle-

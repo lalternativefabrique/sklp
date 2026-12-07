@@ -419,8 +419,8 @@ func (u UnshareStepRunner) Exec(ctx context.Context, rootfsDir string, runs []st
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return fmt.Errorf("unshare build namespace: %w", ctxErr)
 		}
-		if last := tail.String(); last != "" {
-			return fmt.Errorf("unshare build namespace: %w: %s", err, last)
+		if detail := tail.failureDetail(); detail != "" {
+			return fmt.Errorf("unshare build namespace: %w: %s", err, detail)
 		}
 		return fmt.Errorf("unshare build namespace: %w", err)
 	}
@@ -442,8 +442,8 @@ func (u UnshareStepRunner) execDirect(ctx context.Context, script string, stdout
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return fmt.Errorf("chroot build (direct): %w", ctxErr)
 		}
-		if last := tail.String(); last != "" {
-			return fmt.Errorf("chroot build (direct): %w: %s", err, last)
+		if detail := tail.failureDetail(); detail != "" {
+			return fmt.Errorf("chroot build (direct): %w: %s", err, detail)
 		}
 		return fmt.Errorf("chroot build (direct): %w", err)
 	}
@@ -453,20 +453,54 @@ func (u UnshareStepRunner) execDirect(ctx context.Context, script string, stdout
 // tailBuffer keeps the last max bytes written to it, so a long build log costs
 // a bounded amount of memory while its ending survives.
 type tailBuffer struct {
-	max int
-	buf []byte
+	max       int
+	buf       []byte
+	truncated bool
 }
 
 func (t *tailBuffer) Write(p []byte) (int, error) {
 	t.buf = append(t.buf, p...)
 	if len(t.buf) > t.max {
 		t.buf = t.buf[len(t.buf)-t.max:]
+		t.truncated = true
 	}
 	return len(p), nil
 }
 
 func (t *tailBuffer) String() string {
 	return strings.TrimSpace(string(t.buf))
+}
+
+const failureContextLines = 15
+
+// failureDetail puts the last output line first, since a failing command
+// prints its cause last and a reporter shows the error's first line beside the
+// step, then the whole lines that led to it.
+func (t *tailBuffer) failureDetail() string {
+	s := string(t.buf)
+	if t.truncated {
+		if i := strings.IndexByte(s, '\n'); i >= 0 {
+			s = s[i+1:]
+		}
+	}
+	var lines []string
+	for _, l := range strings.Split(s, "\n") {
+		if l = strings.TrimRight(l, " \t\r"); strings.TrimSpace(l) != "" {
+			lines = append(lines, l)
+		}
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	last := strings.TrimSpace(lines[len(lines)-1])
+	context := lines[:len(lines)-1]
+	if len(context) > failureContextLines {
+		context = context[len(context)-failureContextLines:]
+	}
+	if len(context) == 0 {
+		return last
+	}
+	return last + "\n" + strings.Join(context, "\n")
 }
 
 func unshareBuildArgs(script string, nested bool) []string {
