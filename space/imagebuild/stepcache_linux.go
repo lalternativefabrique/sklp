@@ -49,6 +49,7 @@ func (c *stepCache) roomForLayer() bool {
 type stepStore struct {
 	dir   string
 	locks []*os.File
+	ran   bool
 }
 
 func openStepStore(cacheRoot string) (*stepStore, error) {
@@ -323,7 +324,13 @@ func (c *stepCache) stack(ctx context.Context, key string) error {
 
 // unit runs one unit of work under key, or stacks the layer a previous build
 // kept for it.
-func (c *stepCache) unit(ctx context.Context, key, label string, run func() error) error {
+func (c *stepCache) unit(ctx context.Context, key, label string, work func() error) error {
+	run := func() error {
+		if c != nil {
+			c.store.ran = true
+		}
+		return work()
+	}
 	if c == nil || c.off || key == "" {
 		return run()
 	}

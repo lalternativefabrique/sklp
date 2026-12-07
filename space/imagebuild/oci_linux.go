@@ -38,6 +38,9 @@ type Image struct {
 	// SingleLayerReason says why an image built on a registry base could not
 	// reuse its layers and was exported as one.
 	SingleLayerReason string
+	// Reused says the layout is the one an earlier build of the same steps
+	// exported, so its digests are that build's.
+	Reused bool
 }
 
 // ExportImage writes the built image as an OCI image layout under layoutDir.
@@ -48,6 +51,25 @@ type Image struct {
 // The config carries the ENV/WORKDIR/USER/ENTRYPOINT/CMD/EXPOSE gathered
 // during the build.
 func ExportImage(ctx context.Context, res Result, layoutDir string) (Image, error) {
+	kept := res.exportDir()
+	if res.reusableExport() {
+		if img, err := reuseExport(kept, layoutDir); err == nil {
+			return img, nil
+		}
+		// What a failed reuse left in layoutDir is hardlinked to the kept
+		// entry: an export writing over it would write into that entry.
+		if err := os.RemoveAll(layoutDir); err != nil {
+			return Image{}, err
+		}
+	}
+	img, err := exportImage(ctx, res, layoutDir)
+	if err == nil && kept != "" && img.SingleLayerReason == "" {
+		_ = keepExport(kept, img)
+	}
+	return img, err
+}
+
+func exportImage(ctx context.Context, res Result, layoutDir string) (Image, error) {
 	target := res.Platform
 	if target.IsZero() {
 		target = platform.Host()
