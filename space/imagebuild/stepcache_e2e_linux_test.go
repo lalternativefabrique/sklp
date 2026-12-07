@@ -184,3 +184,37 @@ func TestBuild_StepCacheStopsWhenTheLayerStackIsFull(t *testing.T) {
 		}
 	}
 }
+
+func TestBuild_StepCacheFollowsWhatABindMountShows(t *testing.T) {
+	cache := instructionsCache(t)
+	ctxDir := t.TempDir()
+	write := func(body string) {
+		if err := os.WriteFile(filepath.Join(ctxDir, "lock.txt"), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dockerfile := `FROM ` + alpineECR + ` AS deps
+RUN --mount=type=bind,source=lock.txt,target=/lock.txt cp /lock.txt /installed
+
+FROM ` + alpineECR + `
+COPY --from=deps /installed /installed
+`
+	write("v1\n")
+	buildWithStepCache(t, cache, ctxDir, dockerfile, true)
+	got, progress := buildWithStepCache(t, cache, ctxDir, dockerfile, true)
+	if n := strings.Count(progress, "CACHED"); n != 2 || strings.Contains(progress, "step cache off") {
+		t.Errorf("%d units reused with an unchanged bind source, want 2:\n%s", n, progress)
+	}
+	if got["/installed"].Sum != sum("v1\n") {
+		t.Errorf("/installed: %+v", got["/installed"])
+	}
+
+	write("v2\n")
+	got, progress = buildWithStepCache(t, cache, ctxDir, dockerfile, true)
+	if strings.Contains(progress, "CACHED") {
+		t.Errorf("a changed bind source was served from the cache:\n%s", progress)
+	}
+	if got["/installed"].Sum != sum("v2\n") {
+		t.Errorf("stale /installed after the bind source changed: %+v", got["/installed"])
+	}
+}

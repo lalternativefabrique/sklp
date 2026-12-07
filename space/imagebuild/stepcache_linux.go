@@ -322,3 +322,40 @@ func (c *stepCache) copySources(ctx context.Context, df *parse.Dockerfile, stage
 	}
 	return "context:" + digest, nil
 }
+
+var globLiteral = strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`)
+
+// bindSources is what the bind mounts of a RUN show it, for its key.
+func (c *stepCache) bindSources(ctx context.Context, df *parse.Dockerfile, stageRootfs []string, binds []parse.BindMount) (string, error) {
+	var parts []string
+	for _, b := range binds {
+		var from string
+		switch j, ok := stageIndexByRef(df, stageRootfs, b.From); {
+		case b.From == "":
+			src := strings.TrimPrefix(filepath.Clean("/"+b.Source), "/")
+			if src == "" {
+				src = "."
+			}
+			digest, err := contextSourcesDigest(c.opts.ContextDir, []string{globLiteral.Replace(src)}, nil)
+			if err != nil {
+				return "", err
+			}
+			from = "context:" + digest
+		case ok:
+			if c.opts.stageKeys[j] == "" {
+				return "", fmt.Errorf("stage %q was not built from the cache", b.From)
+			}
+			from = "stage:" + c.opts.stageKeys[j]
+		case namesStage(df, b.From):
+			return "", fmt.Errorf("stage %q not built", b.From)
+		default:
+			rootfs, _, err := space.PrepareImageWithConfigFor(ctx, c.opts.cacheRoot, b.From, c.opts.Platform.Arch)
+			if err != nil {
+				return "", err
+			}
+			from = "image:" + filepath.Base(rootfs)
+		}
+		parts = append(parts, from+" "+b.Source+" "+b.Target)
+	}
+	return strings.Join(parts, "\n"), nil
+}

@@ -581,16 +581,19 @@ func runStage(ctx context.Context, df *parse.Dockerfile, stageRootfs []string, i
 				opts.steps.disable(err.Error())
 			}
 		}
+		if opts.steps != nil && in.Op == parse.OpRun {
+			if r, err := parse.ParseRun(in.Args); err == nil && len(r.Binds) > 0 {
+				if sources, err = opts.steps.bindSources(ctx, df, stageRootfs, r.Binds); err != nil {
+					opts.steps.disable(err.Error())
+				}
+			}
+		}
 		unitKey := opts.steps.advance(keyState(), in, sources)
 		switch in.Op {
 		case parse.OpRun:
 			r, err := parse.ParseRun(in.Args)
 			if err != nil {
 				return fmt.Errorf("stage %d line %d: %w", idx, in.Line, err)
-			}
-			if len(r.Binds) > 0 {
-				opts.steps.disable("RUN --mount=type=bind")
-				unitKey = ""
 			}
 			step := runnerbuild.Step{Argv: runArgv(r.Cmd, in.Heredocs, res.Shell), User: res.User, Dir: curWorkdir}
 			if len(r.Secrets) > 0 || len(r.Caches) > 0 || len(r.Binds) > 0 {
