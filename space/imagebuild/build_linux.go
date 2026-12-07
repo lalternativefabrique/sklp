@@ -137,6 +137,7 @@ type Result struct {
 	merged string
 	layers []string
 	kept   *stepStore
+	key    string
 	base   baseImage
 }
 
@@ -358,6 +359,7 @@ func build(ctx context.Context, cacheRoot, workDir string, df *parse.Dockerfile,
 			res.Rootfs = rootfs
 			res.merged, res.layers = raw, own
 			res.kept, built = kept, true
+			res.key = opts.stageKeys[i]
 			res.base = stageBase[i]
 			return res, nil
 		}

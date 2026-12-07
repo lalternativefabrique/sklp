@@ -208,7 +208,11 @@ func NativeBuild(ctx context.Context, cfg NativeBuildConfig, stdout, stderr io.W
 		fmt.Fprintf(stderr, "[sklp oci-build] export: %v\n", err)
 		return err
 	}
-	fmt.Fprintf(stdout, "[sklp oci-build] built %s manifest %s (export took %s)\n", imageRef, img.Manifest.Digest, tookSince(started))
+	exported := "export took"
+	if img.Reused {
+		exported = "unchanged, export reused in"
+	}
+	fmt.Fprintf(stdout, "[sklp oci-build] built %s manifest %s (%s %s)\n", imageRef, img.Manifest.Digest, exported, tookSince(started))
 	if img.SingleLayerReason != "" {
 		fmt.Fprintf(stdout, "[sklp oci-build] base layers not reused, exported as one layer: %s\n", img.SingleLayerReason)
 	}
