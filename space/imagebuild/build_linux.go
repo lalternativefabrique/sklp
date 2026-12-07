@@ -1154,11 +1154,18 @@ func pullBasesAhead(ctx context.Context, cacheRoot string, stages []parse.Stage,
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
+		var failed error
 		for _, ref := range order {
 			p := pulls[ref]
+			if failed != nil {
+				p.err = fmt.Errorf("not pulled, an earlier base failed: %w", failed)
+				close(p.done)
+				continue
+			}
 			started := time.Now()
 			p.rootfs, p.cfg, p.err = space.PrepareImageWithConfigFor(ctx, cacheRoot, ref, arch)
 			p.took = time.Since(started)
+			failed = p.err
 			close(p.done)
 		}
 	}()
