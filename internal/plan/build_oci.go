@@ -205,6 +205,9 @@ func NativeBuild(ctx context.Context, cfg NativeBuildConfig, stdout, stderr io.W
 		return err
 	}
 	fmt.Fprintf(stdout, "[sklp oci-build] built %s manifest %s\n", imageRef, img.Manifest.Digest)
+	if img.SingleLayerReason != "" {
+		fmt.Fprintf(stdout, "[sklp oci-build] base layers not reused, exported as one layer: %s\n", img.SingleLayerReason)
+	}
 
 	if cfg.ScanEnabled {
 		if err := scanBuiltRootfs(ctx, cacheRoot, res.Rootfs, res.EnterPID(), cfg, stdout, stderr); err != nil {
