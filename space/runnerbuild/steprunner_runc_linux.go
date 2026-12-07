@@ -63,6 +63,15 @@ type RuncStepRunner struct {
 	// namespaces, where the build's stage overlays are mounted. The spec then
 	// declares no user namespace: the holder's already carries the mapping.
 	EnterPID int
+
+	// RootfsTmp leaves the rootfs's own /tmp in place instead of covering it
+	// with a tmpfs: an image build's RUN must see what COPY put there.
+	RootfsTmp bool
+}
+
+func (r RuncStepRunner) WithRootfsTmp() StepRunner {
+	r.RootfsTmp = true
+	return r
 }
 
 // InNamespaceOf returns a copy whose runc calls run inside pid's user and
@@ -431,8 +440,6 @@ func (r RuncStepRunner) buildStepSpec(absRoot string, isolatedNet bool, exitDir,
 func (r RuncStepRunner) buildStepSpecWithMappings(absRoot string, isolatedNet bool, exitDir, selfExe, resolvConf string, resources map[string]any, cgroupsPath string, uidMappings, gidMappings []map[string]any) map[string]any {
 	mounts := []map[string]any{
 		{"destination": "/proc", "type": "proc", "source": "proc"},
-		{"destination": "/tmp", "type": "tmpfs", "source": "tmpfs",
-			"options": []string{"nosuid", "nodev", "mode=1777", "size=2g"}},
 		// A tmpfs /dev so runc populates the default device nodes (null/zero/full/
 		// random/urandom/tty) into an EPHEMERAL layer, not the rootfs. Without it
 		// the rootfs's real /dev (empty after rootless extraction drops the image's
@@ -450,6 +457,10 @@ func (r RuncStepRunner) buildStepSpecWithMappings(absRoot string, isolatedNet bo
 			"options": []string{"rbind", "rw"}},
 		{"destination": stepDriverPath, "type": "bind", "source": selfExe,
 			"options": []string{"bind", "ro"}},
+	}
+	if !r.RootfsTmp {
+		mounts = append(mounts, map[string]any{"destination": "/tmp", "type": "tmpfs", "source": "tmpfs",
+			"options": []string{"nosuid", "nodev", "mode=1777", "size=2g"}})
 	}
 	// DNS: host-net binds the host resolv.conf (the host's resolver is the right
 	// one); isolated-net binds a bundle resolv.conf pointing at slirp's DNS

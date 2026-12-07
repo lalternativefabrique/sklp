@@ -375,3 +375,21 @@ func TestRuncStepRunner_InHolderUsesThePathTheHolderSees(t *testing.T) {
 		t.Error("without a holder the path is used as given")
 	}
 }
+
+func TestRuncStepSpec_RootfsTmpDropsTheTmpfsOverTmp(t *testing.T) {
+	coversTmp := func(r RuncStepRunner) bool {
+		spec := mustBuildStepSpec(t, r, "/abs/rootfs", true, "/tmp/ctl", "/usr/bin/sklp", "/bundle/resolv.conf", nil, "")
+		for _, m := range spec["mounts"].([]map[string]any) {
+			if m["destination"] == "/tmp" {
+				return true
+			}
+		}
+		return false
+	}
+	if !coversTmp(RuncStepRunner{CacheRoot: "/cache"}) {
+		t.Error("a step runner used outside an image build lost its tmpfs /tmp")
+	}
+	if coversTmp(RuncStepRunner{CacheRoot: "/cache"}.WithRootfsTmp().(RuncStepRunner)) {
+		t.Error("WithRootfsTmp still covers the rootfs's /tmp")
+	}
+}

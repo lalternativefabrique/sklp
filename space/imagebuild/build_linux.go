@@ -529,6 +529,9 @@ func runStage(ctx context.Context, df *parse.Dockerfile, stageRootfs []string, i
 	// `pnpm run build`. WithStage exports imageEnv before every RUN, identically
 	// across all runner impls. Re-staged per flush since res.Env grows as ENV
 	// instructions are processed.
+	if r, ok := steps.(interface{ WithRootfsTmp() runnerbuild.StepRunner }); ok {
+		steps = r.WithRootfsTmp()
+	}
 	stageRunner := func(extra ...runnerbuild.CacheMount) runnerbuild.StepRunner {
 		return steps.WithStage(mergeEnv(baseEnv, res.Env), withMounts(standardCacheMounts(opts.CacheDir), extra))
 	}
