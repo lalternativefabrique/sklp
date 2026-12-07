@@ -507,13 +507,9 @@ type CIStep struct {
 	// a registered hook to boot them before the first dependent step).
 	Services []string `json:"services,omitempty"`
 
-	// NoCache is true when the pipeline declared `cache: false` on this
-	// step, opting it out of the step cache: it is never looked up and
-	// never stored. Set on steps whose effect is external to the repo
-	// (a migration resetting a live database, a fixture loader), where
-	// a replay would report success without performing the mutation.
-	// The compiler resolves the YAML default (cacheable) into this flag,
-	// so the executor reads one unambiguous boolean.
+	// NoCache keeps the step out of the step cache: never looked up, never
+	// stored. Set by `cache: false`, and by default on a step that declares
+	// no inputs, since no file of the repo enters its key.
 	NoCache bool `json:"no_cache,omitempty"`
 
 	// Status is StatusIncluded for steps the executor must run, or
