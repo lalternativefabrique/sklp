@@ -51,6 +51,7 @@ func Scan(repoPath string) (*RepoFacts, error) {
 		detectNode,
 		detectRust,
 		detectPython,
+		detectDeno,
 	}
 	for _, d := range detectors {
 		if lf := d(walked, abs); lf != nil {
@@ -84,6 +85,7 @@ func Scan(repoPath string) (*RepoFacts, error) {
 	if mk := detectMakefile(abs); mk != nil {
 		facts.Makefile = mk
 	}
+	facts.TaskRunners = detectTaskRunners(abs, nodePackageManager(facts))
 
 	// Registry — best-effort, never blocks. Empty result means "the
 	// LLM should ask the user or use a placeholder".

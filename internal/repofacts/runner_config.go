@@ -124,6 +124,9 @@ func runnerToolchain(f *RepoFacts) map[string]string {
 // the evidence is concrete.
 func runnerPackages(f *RepoFacts) []string {
 	pkgs := []string{"git", "ca-certificates"}
+	if f.Makefile != nil {
+		pkgs = append(pkgs, "make")
+	}
 	// PHP commonly needs these; only add when php is present.
 	if hasLang(f, "php") {
 		pkgs = append(pkgs, "unzip", "libonig-dev", "libzip-dev")

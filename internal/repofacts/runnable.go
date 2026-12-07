@@ -102,13 +102,17 @@ func ScanRunnable(repo string) ([]RunnableFacts, error) {
 	if err != nil {
 		return nil, err
 	}
+	return runnablesOf(repo, facts), nil
+}
+
+func runnablesOf(repo string, facts *RepoFacts) []RunnableFacts {
 	var out []RunnableFacts
 	for _, lang := range facts.Languages {
 		for _, mod := range lang.Modules {
 			out = append(out, analyzeRunnable(repo, lang, mod))
 		}
 	}
-	return out, nil
+	return out
 }
 
 // analyzeRunnable opens the manifest of a single module and decides
