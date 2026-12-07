@@ -49,7 +49,10 @@ type Options struct {
 	// NoStepCache runs every RUN, COPY and ADD even when an earlier build kept
 	// its result.
 	NoStepCache bool
-	fs          stageFS
+	// RefreshStepCache runs them all too, and keeps the new results in place
+	// of the earlier ones.
+	RefreshStepCache bool
+	fs               stageFS
 	// Progress, when set, receives one human-readable line per build phase
 	// (pull base, copy rootfs, each RUN/COPY, export) so the long, otherwise
 	// silent steps — the ~1 GB `cp -a` of a base rootfs, the context scan — show

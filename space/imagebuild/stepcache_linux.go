@@ -4,6 +4,9 @@ package imagebuild
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -69,20 +72,70 @@ func (s *stepStore) release() {
 
 func (s *stepStore) layer(key string) string { return filepath.Join(s.dir, key) }
 
-// hold takes the shared lock that keeps a layer from being pruned, and says
-// whether the layer is there.
-func (s *stepStore) hold(key string) (bool, error) {
+// hold takes the shared lock that keeps a layer from being pruned, and gives
+// the id of the layer when it is there.
+func (s *stepStore) hold(key string) (held *os.File, id string, err error) {
 	f, err := lockStepLayer(s.layer(key)+".lock", unix.LOCK_SH)
 	if err != nil {
-		return false, err
+		return nil, "", err
 	}
 	s.locks = append(s.locks, f)
 	if fi, err := os.Stat(s.layer(key)); err != nil || !fi.IsDir() {
-		return false, nil
+		return f, "", nil
+	}
+	raw, err := os.ReadFile(s.layer(key) + ".id")
+	if err != nil {
+		return f, "", nil
 	}
 	now := time.Now()
 	_ = os.Chtimes(s.layer(key)+".size", now, now)
-	return true, nil
+	return f, strings.TrimSpace(string(raw)), nil
+}
+
+// claim makes this build the one that keeps the layer of key, under id. It is
+// refused while another build keeps or has stacked that layer. replace takes
+// over a layer already kept; what a build that died left, a layer without its
+// id included, is always taken over.
+func (s *stepStore) claim(key string, held *os.File, id string, replace bool) bool {
+	path := s.layer(key)
+	_, layerErr := os.Stat(path)
+	_, idErr := os.Stat(path + ".id")
+	switch {
+	case os.IsNotExist(layerErr):
+		if f, err := os.OpenFile(path+".id", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644); err == nil {
+			_, werr := f.WriteString(id + "\n")
+			return f.Close() == nil && werr == nil
+		}
+	case idErr == nil && !replace:
+		return false
+	}
+	// flock converts a lock by dropping it first, so a prune can take the key
+	// while the lock is on its way to exclusive or back to shared: the claim
+	// only stands once the shared lock is back on the file still at the path,
+	// with the id still ours.
+	claimed := false
+	if unix.Flock(int(held.Fd()), unix.LOCK_EX|unix.LOCK_NB) == nil {
+		_ = os.Remove(path + ".size")
+		claimed = spacenet.RemoveAllAsRoot(path) == nil && os.WriteFile(path+".id", []byte(id+"\n"), 0o644) == nil
+	}
+	if unix.Flock(int(held.Fd()), unix.LOCK_SH) != nil || !claimed {
+		return false
+	}
+	mine, herr := held.Stat()
+	current, cerr := os.Stat(path + ".lock")
+	raw, rerr := os.ReadFile(path + ".id")
+	return herr == nil && cerr == nil && rerr == nil && os.SameFile(mine, current) && strings.TrimSpace(string(raw)) == id
+}
+
+func (s *stepStore) unclaim(key string) {
+	_ = os.Remove(s.layer(key) + ".id")
+	_ = os.Remove(s.layer(key) + ".size")
+}
+
+func newLayerID() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
 }
 
 // lockStepLayer locks the file at path. A prune unlinks the lock file of the
@@ -162,6 +215,7 @@ func dropOrphanLocks(dir string, entries []os.DirEntry) {
 			continue
 		}
 		if _, err := os.Lstat(path); os.IsNotExist(err) {
+			_ = os.Remove(path + ".id")
 			_ = os.Remove(path + ".lock")
 		}
 		f.Close()
@@ -179,6 +233,7 @@ func dropStepLayer(dir, key string) bool {
 		return false
 	}
 	_ = os.Remove(path + ".size")
+	_ = os.Remove(path + ".id")
 	_ = os.Remove(path + ".lock")
 	return true
 }
@@ -188,16 +243,25 @@ func dropStepLayer(dir, key string) bool {
 // overlay upper; once done the upper is kept under the key of the instructions
 // that led to it and stacked as a lower layer. A later build reaching the same
 // key stacks the kept layer instead of running the unit.
+//
+// A layer is a diff against the layers under it, so it is only reused on top
+// of the very layers it was made on: below records the id of the last layer
+// stacked, and is part of the name every later layer is kept under. A layer
+// made again, after a prune or a refresh, thereby orphans what was kept on top
+// of the one it replaces.
 type stepCache struct {
-	store  *stepStore
-	h      *stageHolder
-	raw    string
-	upper  string
-	lowers []string
-	uppers int
-	key    string
-	off    bool
-	opts   Options
+	store   *stepStore
+	h       *stageHolder
+	raw     string
+	upper   string
+	work    string
+	lowers  []string
+	uppers  int
+	key     string
+	below   string
+	off     bool
+	refresh bool
+	opts    Options
 }
 
 func newStepCache(store *stepStore, opts Options, raw string, own []string, startKey string) *stepCache {
@@ -205,7 +269,7 @@ func newStepCache(store *stepStore, opts Options, raw string, own []string, star
 	if store == nil || h == nil || startKey == "" || len(own) < 2 || own[0] != raw+".upper" {
 		return nil
 	}
-	return &stepCache{store: store, h: h, raw: raw, upper: own[0], lowers: append([]string{}, own[1:]...), key: startKey, opts: opts}
+	return &stepCache{store: store, h: h, raw: raw, upper: own[0], work: raw + ".work", lowers: append([]string{}, own[1:]...), key: startKey, refresh: opts.RefreshStepCache, opts: opts}
 }
 
 func (c *stepCache) layers() []string {
@@ -218,7 +282,12 @@ func (c *stepCache) finalKey() string {
 	if c == nil || c.off {
 		return ""
 	}
-	return c.key
+	return c.layerKey(c.key)
+}
+
+func (c *stepCache) layerKey(key string) string {
+	sum := sha256.Sum256([]byte(key + "\x00" + c.below))
+	return hex.EncodeToString(sum[:])
 }
 
 func (c *stepCache) disable(why string) {
@@ -243,7 +312,8 @@ func (c *stepCache) advance(st stepState, in parse.Instruction, sources string) 
 func (c *stepCache) freshUpper(ctx context.Context) error {
 	c.uppers++
 	c.upper = fmt.Sprintf("%s.upper%d", c.raw, c.uppers)
-	return c.h.mountOverlay(ctx, c.lowers, c.upper, fmt.Sprintf("%s.work%d", c.raw, c.uppers), c.raw)
+	c.work = fmt.Sprintf("%s.work%d", c.raw, c.uppers)
+	return c.h.mountOverlay(ctx, c.lowers, c.upper, c.work, c.raw)
 }
 
 func (c *stepCache) stack(ctx context.Context, key string) error {
@@ -261,44 +331,61 @@ func (c *stepCache) unit(ctx context.Context, key, label string, run func() erro
 		c.disable("too many layers stacked")
 		return run()
 	}
-	kept, err := c.store.hold(key)
+	key = c.layerKey(key)
+	held, id, err := c.store.hold(key)
 	if err != nil {
 		c.disable(err.Error())
 		return run()
 	}
-	if kept {
+	if id != "" && !c.refresh {
 		if err := c.h.run(ctx, "umount", c.raw); err != nil {
 			return fmt.Errorf("step cache: %w", err)
 		}
 		if err := c.stack(ctx, key); err != nil {
 			return fmt.Errorf("step cache: stack %s: %w", key, err)
 		}
+		c.below = id
 		c.opts.progressf("  CACHED %s", label)
 		return nil
 	}
 	if err := run(); err != nil {
 		return err
 	}
-	return c.keep(ctx, key)
+	return c.keep(ctx, key, held)
 }
 
-func (c *stepCache) keep(ctx context.Context, key string) error {
+func (c *stepCache) keep(ctx context.Context, key string, held *os.File) error {
 	if err := c.h.run(ctx, "umount", c.raw); err != nil {
 		return fmt.Errorf("step cache: %w", err)
+	}
+	id := newLayerID()
+	if !c.store.claim(key, held, id, c.refresh) {
+		return c.keepOutOfTheStore(ctx, "another build keeps or uses this step")
 	}
 	size := "0"
 	if out, err := c.h.command(ctx, "du", "-sb", c.upper).Output(); err == nil {
 		size, _, _ = strings.Cut(string(out), "\t")
 	}
-	if err := os.WriteFile(c.store.layer(key)+".size", []byte(size+"\n"), 0o644); err != nil {
-		return err
+	err := os.WriteFile(c.store.layer(key)+".size", []byte(size+"\n"), 0o644)
+	if err == nil {
+		err = os.Rename(c.upper, c.store.layer(key))
 	}
-	if err := os.Rename(c.upper, c.store.layer(key)); err != nil {
-		if _, serr := os.Stat(c.store.layer(key)); serr != nil {
-			return fmt.Errorf("step cache: keep %s: %w", key, err)
-		}
+	if err != nil {
+		c.store.unclaim(key)
+		return c.keepOutOfTheStore(ctx, err.Error())
 	}
+	c.below = id
 	return c.stack(ctx, key)
+}
+
+// keepOutOfTheStore goes on with what the unit wrote left in the stage's own
+// upper, where no other build will find it.
+func (c *stepCache) keepOutOfTheStore(ctx context.Context, why string) error {
+	c.disable(why)
+	if err := c.h.mountOverlay(ctx, c.lowers, c.upper, c.work, c.raw); err != nil {
+		return fmt.Errorf("step cache: %w", err)
+	}
+	return nil
 }
 
 // copySources is what a COPY or ADD reads, for its key. Not cacheable when the

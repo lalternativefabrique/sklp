@@ -50,7 +50,7 @@ func imageCommand() cli.Command {
 					{Name: "secret", Type: cli.StringSliceFlag, Usage: "build secret: id=<id>,env=<ENV> or id=<id>,src=<file> (repeatable)"},
 					{Name: "build-arg", Type: cli.StringSliceFlag, Usage: "set a Dockerfile ARG: NAME=value (repeatable)"},
 					{Name: "platform", Type: cli.StringFlag, Usage: "target platform, linux/amd64 or linux/arm64 (default: the host's)"},
-					{Name: "no-cache", Type: cli.BoolFlag, Usage: "run every Dockerfile step again, even when an earlier build kept its result"},
+					{Name: "no-cache", Type: cli.BoolFlag, Usage: "run every Dockerfile step again and keep the new results in place of the earlier ones"},
 				},
 				Run: func(ctx context.Context, args cli.Args) int {
 					return runImagePush(imageParams{
@@ -133,7 +133,7 @@ func runImagePush(p imageParams) int {
 		Tag:               resolvedTag,
 		Secrets:           secrets,
 		BuildArgs:         buildArgs,
-		NoStepCache:       p.noCache,
+		RefreshStepCache:  p.noCache,
 		Push:              true,
 		ScanEnabled:       p.scan,
 		ScanSeverity:      "HIGH,CRITICAL",

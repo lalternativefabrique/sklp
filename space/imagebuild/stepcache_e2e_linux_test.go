@@ -19,6 +19,11 @@ import (
 
 func buildWithStepCache(t *testing.T, cache, contextDir, dockerfile string, cached bool) (map[string]layerEntry, string) {
 	t.Helper()
+	return buildWithOptions(t, cache, dockerfile, Options{ContextDir: contextDir, NoStepCache: !cached})
+}
+
+func buildWithOptions(t *testing.T, cache, dockerfile string, opts Options) (map[string]layerEntry, string) {
+	t.Helper()
 	df, err := parse.Parse(dockerfile)
 	if err != nil {
 		t.Fatal(err)
@@ -31,7 +36,7 @@ func buildWithStepCache(t *testing.T, cache, contextDir, dockerfile string, cach
 	t.Cleanup(func() { removeBuildDir(t, work) })
 	runner := runnerbuild.RuncStepRunner{CacheRoot: cache, SlirpBin: slirp, Stdout: os.Stderr, Stderr: os.Stderr}
 	var progress strings.Builder
-	opts := Options{ContextDir: contextDir, CacheDir: filepath.Join(cache, "runcache"), NoStepCache: !cached, Progress: &progress}
+	opts.CacheDir, opts.Progress = filepath.Join(cache, "runcache"), &progress
 	res, err := Build(context.Background(), cache, filepath.Join(work, "stages"), df, opts, runner)
 	if err != nil {
 		t.Fatalf("build: %v\n%s", err, progress.String())
@@ -216,5 +221,93 @@ COPY --from=deps /installed /installed
 	}
 	if got["/installed"].Sum != sum("v2\n") {
 		t.Errorf("stale /installed after the bind source changed: %+v", got["/installed"])
+	}
+}
+
+const remadeDockerfile = `FROM ` + alpineECR + `
+RUN date +%s%N > /stamp
+COPY note.txt /note.txt
+RUN cp /stamp /copy
+`
+
+func stampedContext(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "note.txt"), []byte("note\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestBuild_StepCacheRefreshReplacesWhatLaterBuildsReuse(t *testing.T) {
+	cache := instructionsCache(t)
+	ctxDir := stampedContext(t)
+	first, _ := buildWithStepCache(t, cache, ctxDir, remadeDockerfile, true)
+
+	refreshed, progress := buildWithOptions(t, cache, remadeDockerfile, Options{ContextDir: ctxDir, RefreshStepCache: true})
+	if strings.Contains(progress, "CACHED") {
+		t.Fatalf("a refresh reused a kept step:\n%s", progress)
+	}
+	if refreshed["/stamp"].Sum == first["/stamp"].Sum {
+		t.Fatal("the refresh did not run the RUN again")
+	}
+
+	after, progress := buildWithStepCache(t, cache, ctxDir, remadeDockerfile, true)
+	if n := strings.Count(progress, "CACHED"); n != 3 {
+		t.Errorf("%d units reused after the refresh, want 3:\n%s", n, progress)
+	}
+	if d := layerDifferences(refreshed, after); d != "" {
+		t.Errorf("the build after a refresh is not the refreshed image:\n%s", d)
+	}
+}
+
+func TestBuild_StepCacheNeverStacksALayerOnOneMadeAgain(t *testing.T) {
+	cache := instructionsCache(t)
+	ctxDir := stampedContext(t)
+	first, _ := buildWithStepCache(t, cache, ctxDir, remadeDockerfile, true)
+
+	store := StepCacheDir(cache)
+	stamps, _ := filepath.Glob(filepath.Join(store, "*", "stamp"))
+	if len(stamps) != 1 {
+		t.Fatalf("layers holding /stamp: %v", stamps)
+	}
+	if !dropStepLayer(store, filepath.Base(filepath.Dir(stamps[0]))) {
+		t.Fatal("the first layer was not dropped")
+	}
+
+	again, progress := buildWithStepCache(t, cache, ctxDir, remadeDockerfile, true)
+	if strings.Contains(progress, "CACHED") {
+		t.Errorf("a layer kept on top of the dropped one was reused:\n%s", progress)
+	}
+	if again["/stamp"].Sum == first["/stamp"].Sum {
+		t.Fatal("the dropped step did not run again")
+	}
+	if again["/copy"].Sum != again["/stamp"].Sum {
+		t.Errorf("/copy was not made from the new /stamp")
+	}
+}
+
+func TestBuild_StepCacheTakesOverALayerThatLostItsID(t *testing.T) {
+	cache := instructionsCache(t)
+	ctxDir := stampedContext(t)
+	buildWithStepCache(t, cache, ctxDir, remadeDockerfile, true)
+
+	ids, _ := filepath.Glob(filepath.Join(StepCacheDir(cache), "*.id"))
+	if len(ids) != 3 {
+		t.Fatalf("ids of the kept layers: %v", ids)
+	}
+	for _, id := range ids {
+		if err := os.Remove(id); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	_, progress := buildWithStepCache(t, cache, ctxDir, remadeDockerfile, true)
+	if strings.Contains(progress, "CACHED") || strings.Contains(progress, "step cache off") {
+		t.Errorf("a layer without its id must be made again and kept:\n%s", progress)
+	}
+	_, progress = buildWithStepCache(t, cache, ctxDir, remadeDockerfile, true)
+	if n := strings.Count(progress, "CACHED"); n != 3 {
+		t.Errorf("%d units reused once the layers were taken over, want 3:\n%s", n, progress)
 	}
 }
