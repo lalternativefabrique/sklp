@@ -264,46 +264,63 @@ func readLayer(t *testing.T, img Image) map[string]layerEntry {
 	if err := json.Unmarshal(blob(img.Manifest.Digest.String()), &m); err != nil {
 		t.Fatal(err)
 	}
-	if len(m.Layers) != 1 {
-		t.Fatalf("want one squashed layer, got %d", len(m.Layers))
-	}
-	f, err := os.Open(filepath.Join(img.LayoutDir, "blobs", "sha256", m.Layers[0].Digest.Encoded()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	gz, err := gzip.NewReader(f)
-	if err != nil {
-		t.Fatal(err)
-	}
 	entries := map[string]layerEntry{}
 	linkTo := map[string]string{}
-	tr := tar.NewReader(gz)
-	for {
-		hdr, err := tr.Next()
-		if errors.Is(err, io.EOF) {
-			break
+	drop := func(p string, self bool) {
+		for name := range entries {
+			if (self && name == p) || strings.HasPrefix(name, strings.TrimSuffix(p, "/")+"/") {
+				delete(entries, name)
+				delete(linkTo, name)
+			}
 		}
+	}
+	for _, l := range m.Layers {
+		f, err := os.Open(filepath.Join(img.LayoutDir, "blobs", "sha256", l.Digest.Encoded()))
 		if err != nil {
 			t.Fatal(err)
 		}
-		name := "/" + strings.Trim(strings.TrimPrefix(hdr.Name, "./"), "/")
-		e := layerEntry{Type: hdr.Typeflag, Mode: hdr.Mode, UID: hdr.Uid, GID: hdr.Gid, Symlink: hdr.Linkname, Xattrs: xattrsOf(hdr)}
-		switch hdr.Typeflag {
-		case tar.TypeReg:
-			h := sha256.New()
-			n, err := io.Copy(h, tr)
+		gz, err := gzip.NewReader(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tr := tar.NewReader(gz)
+		for {
+			hdr, err := tr.Next()
+			if errors.Is(err, io.EOF) {
+				break
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
-			e.Size, e.Sum = n, hex.EncodeToString(h.Sum(nil))
-		case tar.TypeLink:
-			linkTo[name] = "/" + strings.Trim(strings.TrimPrefix(hdr.Linkname, "./"), "/")
-			e.Symlink = ""
-		case tar.TypeDir:
-			e.Symlink = ""
+			name := "/" + strings.Trim(strings.TrimPrefix(hdr.Name, "./"), "/")
+			dir, file := filepath.Split(name)
+			if file == ".wh..wh..opq" {
+				drop(dir, false)
+				continue
+			}
+			if strings.HasPrefix(file, ".wh.") {
+				drop(filepath.Join(dir, strings.TrimPrefix(file, ".wh.")), true)
+				continue
+			}
+			e := layerEntry{Type: hdr.Typeflag, Mode: hdr.Mode, UID: hdr.Uid, GID: hdr.Gid, Symlink: hdr.Linkname, Xattrs: xattrsOf(hdr)}
+			delete(linkTo, name)
+			switch hdr.Typeflag {
+			case tar.TypeReg:
+				h := sha256.New()
+				n, err := io.Copy(h, tr)
+				if err != nil {
+					t.Fatal(err)
+				}
+				e.Size, e.Sum = n, hex.EncodeToString(h.Sum(nil))
+			case tar.TypeLink:
+				linkTo[name] = "/" + strings.Trim(strings.TrimPrefix(hdr.Linkname, "./"), "/")
+				e.Symlink = ""
+			case tar.TypeDir:
+				e.Symlink = ""
+			}
+			entries[name] = e
 		}
-		entries[name] = e
+		f.Close()
 	}
 	groups := map[string][]string{}
 	for name, target := range linkTo {

@@ -77,18 +77,18 @@ func scanLinkGroups(merged string, layers []string, out io.Writer) error {
 	return w.Flush()
 }
 
-func (h *stageHolder) linkGroups(ctx context.Context, merged string, layers []string) (map[string]string, error) {
+func linkGroups(ctx context.Context, h *stageHolder, merged string, layers []string) (map[string]string, error) {
 	self, err := os.Executable()
 	if err != nil {
 		return nil, err
 	}
-	cmd := h.command(ctx, self)
+	cmd := commandInUserns(ctx, h, self)
 	cmd.Env = append(os.Environ(), linkScanEnv+"="+merged, linkScanLayers+"="+strings.Join(layers, string(filepath.ListSeparator)))
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		return nil, fmt.Errorf("scan hardlinks: %w: %s%s", err, strings.TrimSpace(stderr.String()), h.exitNote())
+		return nil, fmt.Errorf("scan hardlinks: %w: %s%s", err, strings.TrimSpace(stderr.String()), holderNote(h))
 	}
 	groups := map[string]string{}
 	for _, line := range strings.Split(string(out), "\n") {

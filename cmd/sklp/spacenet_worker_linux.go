@@ -26,5 +26,6 @@ func maybeRunSpaceNetWorker() {
 	spacenet.MaybeRunAttachHook()
 	ociproc.MaybeRunBlackholeHook()
 	imagebuild.MaybeRunLinkScan()
+	imagebuild.MaybeRunLayerDiff()
 	runnerbuild.MaybeRunStepDriver()
 }

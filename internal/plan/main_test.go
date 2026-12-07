@@ -14,6 +14,7 @@ import (
 func TestMain(m *testing.M) {
 	MaybeRunSandboxShim()
 	imagebuild.MaybeRunLinkScan()
+	imagebuild.MaybeRunLayerDiff()
 	runnerbuild.MaybeRunStepDriver()
 	// Isolate XDG_CACHE_HOME so pipeline/CI tests never write run logs or caches
 	// into the developer's real ~/.cache (see pipeline.CentralLogDir).
