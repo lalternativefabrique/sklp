@@ -246,3 +246,34 @@ func TestClean_SpacesOnlyKeepsImages(t *testing.T) {
 		t.Errorf("images must survive a spaces-only clean: %v", err)
 	}
 }
+
+func TestClean_BuildCachesRemoveTheLegacyRootfsTree(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	root, err := cacheRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := filepath.Join(filepath.Dir(root), "rootfs")
+	for _, d := range []string{"sha256:aaaa/etc", "sha256:bbbb.staging/usr"} {
+		if err := os.MkdirAll(filepath.Join(legacy, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	current := filepath.Join(root, "rootfs", "cccc")
+	os.MkdirAll(current, 0o755)
+	if !HasLegacyRootfs() {
+		t.Fatal("the legacy tree must be reported before the clean")
+	}
+	if _, err := Clean(CleanOpts{BuildCaches: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(legacy); !os.IsNotExist(err) {
+		t.Errorf("legacy rootfs tree still there: %v", err)
+	}
+	if _, err := os.Stat(current); err != nil {
+		t.Errorf("a build-cache clean must keep the current images: %v", err)
+	}
+	if HasLegacyRootfs() {
+		t.Error("nothing legacy left to report")
+	}
+}

@@ -215,6 +215,9 @@ func printIdleSpacePlan(out io.Writer, names []string) {
 
 func cleanCacheLabels(o cleanOpts) []string {
 	labels := []string{"dev build", "runner+ci-toolcache"}
+	if space.HasLegacyRootfs() {
+		labels = append(labels, "legacy rootfs")
+	}
 	if o.images {
 		labels = append(labels, "images", "image-build")
 	}
