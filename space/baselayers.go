@@ -8,6 +8,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
+	"time"
 
 	"github.com/containerd/containerd/v2/core/remotes"
 	"github.com/opencontainers/go-digest"
@@ -23,6 +25,68 @@ type BaseLayers struct {
 }
 
 const baseBlobsDir = "base-blobs"
+
+// KeepBaseBlobs makes the image pulls under cacheRoot keep the manifest and
+// compressed layers of what they extract, so an export reusing the base
+// layers finds them on disk instead of downloading the base a second time.
+// The store is capped at baseBlobsBudget: the blobs used least recently go
+// first. Another build may prune a blob between the moment an export finds it
+// and the moment it links it, so LinkBaseLayers fetches a vanished blob again.
+func KeepBaseBlobs(cacheRoot string) error {
+	store := filepath.Join(cacheRoot, baseBlobsDir)
+	if err := os.MkdirAll(store, 0o755); err != nil {
+		return err
+	}
+	return pruneBlobStore(store, baseBlobsBudget)
+}
+
+const baseBlobsBudget = 4 << 30
+
+func pruneBlobStore(store string, budget int64) error {
+	entries, err := os.ReadDir(store)
+	if err != nil {
+		return err
+	}
+	type blob struct {
+		path string
+		size int64
+		used time.Time
+	}
+	var blobs []blob
+	var total int64
+	for _, e := range entries {
+		info, err := e.Info()
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		blobs = append(blobs, blob{filepath.Join(store, e.Name()), info.Size(), info.ModTime()})
+		total += info.Size()
+	}
+	sort.Slice(blobs, func(i, j int) bool { return blobs[i].used.Before(blobs[j].used) })
+	for _, b := range blobs {
+		if total <= budget {
+			break
+		}
+		if err := os.Remove(b.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		total -= b.size
+	}
+	return nil
+}
+
+func markBlobUsed(path string) {
+	now := time.Now()
+	_ = os.Chtimes(path, now, now)
+}
+
+func keptBlobStore(cacheRoot string) string {
+	store := filepath.Join(cacheRoot, baseBlobsDir)
+	if fi, err := os.Stat(store); err == nil && fi.IsDir() {
+		return store
+	}
+	return ""
+}
 
 // LinkBaseLayers puts the layers of the base image whose extracted rootfs is
 // rootfs (cacheRoot/rootfs/<manifest digest>, as PrepareImageWithConfigFor
@@ -60,6 +124,7 @@ func LinkBaseLayers(ctx context.Context, cacheRoot, ref, rootfs, dstBlobs string
 	fetch := func(desc ocispec.Descriptor) (string, error) {
 		path := filepath.Join(store, desc.Digest.Encoded())
 		if _, err := os.Stat(path); err == nil {
+			markBlobUsed(path)
 			return path, nil
 		}
 		if err := connect(); err != nil {
@@ -70,16 +135,27 @@ func LinkBaseLayers(ctx context.Context, cacheRoot, ref, rootfs, dstBlobs string
 		}
 		return path, fetchLayerBlob(ctx, fetcher, desc, path)
 	}
+	withBlob := func(desc ocispec.Descriptor, use func(path string) error) error {
+		var err error
+		for attempt := 0; attempt < 3; attempt++ {
+			var path string
+			if path, err = fetch(desc); err != nil {
+				return err
+			}
+			if err = use(path); !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+		return err
+	}
 	readJSON := func(desc ocispec.Descriptor, v any) error {
-		path, err := fetch(desc)
-		if err != nil {
-			return err
-		}
-		b, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		return json.Unmarshal(b, v)
+		return withBlob(desc, func(path string) error {
+			b, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			return json.Unmarshal(b, v)
+		})
 	}
 
 	var manifest ocispec.Manifest
@@ -87,7 +163,11 @@ func LinkBaseLayers(ctx context.Context, cacheRoot, ref, rootfs, dstBlobs string
 		return BaseLayers{}, fmt.Errorf("base manifest: %w", err)
 	}
 	var config ocispec.Image
-	if err := readJSON(manifest.Config, &config); err != nil {
+	if raw, err := os.ReadFile(filepath.Join(cacheRoot, "configs", manifestDigest.Encoded()+".json")); err == nil && digest.FromBytes(raw) == manifest.Config.Digest {
+		if err := json.Unmarshal(raw, &config); err != nil {
+			return BaseLayers{}, fmt.Errorf("base config: %w", err)
+		}
+	} else if err := readJSON(manifest.Config, &config); err != nil {
 		return BaseLayers{}, fmt.Errorf("base config: %w", err)
 	}
 	if len(config.RootFS.DiffIDs) != len(manifest.Layers) {
@@ -99,12 +179,11 @@ func LinkBaseLayers(ctx context.Context, cacheRoot, ref, rootfs, dstBlobs string
 		if err != nil {
 			return BaseLayers{}, fmt.Errorf("base %s: %w", ref, err)
 		}
-		path, err := fetch(l)
+		err = withBlob(l, func(path string) error {
+			return linkOrCopy(path, filepath.Join(dstBlobs, l.Digest.Encoded()))
+		})
 		if err != nil {
 			return BaseLayers{}, fmt.Errorf("base layer %s: %w", l.Digest.Encoded(), err)
-		}
-		if err := linkOrCopy(path, filepath.Join(dstBlobs, l.Digest.Encoded())); err != nil {
-			return BaseLayers{}, err
 		}
 		out.Layers = append(out.Layers, ocispec.Descriptor{MediaType: mt, Digest: l.Digest, Size: l.Size})
 	}

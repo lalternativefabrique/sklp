@@ -43,11 +43,20 @@ func vzBuildViaVM(ctx context.Context, o vzbuild.Options) int {
 	for _, b := range []struct {
 		out, pkg string
 		tags     string
+		given    string
 	}{
-		{sklpBin, "./cmd/sklp", "embedded_runtime"},
-		{skletBin, "./cmd/sklet", ""},
-		{agentBin, "./cmd/sklp-vzagent", ""},
+		{sklpBin, "./cmd/sklp", "embedded_runtime", o.SklpBin},
+		{skletBin, "./cmd/sklet", "", o.SkletBin},
+		{agentBin, "./cmd/sklp-vzagent", "", o.AgentBin},
 	} {
+		if b.given != "" {
+			if err := copyExecutable(b.given, b.out); err != nil {
+				fmt.Fprintf(os.Stderr, "sklp macos build: %v\n", err)
+				return 1
+			}
+			fmt.Fprintf(os.Stderr, "[vz] using %s for %s\n", b.given, filepath.Base(b.out))
+			continue
+		}
 		args := []string{"build", "-trimpath", "-ldflags=-s -w"}
 		if b.tags != "" {
 			args = append(args, "-tags", b.tags)
@@ -143,3 +152,15 @@ func fetchEmbeddedHelpers(ctx context.Context) error {
 // vzBuildIsRelayed reports whether this invocation should build through the VM
 // instead of locally: macOS has no chroot/mkfs.ext4, the vz guest does.
 func vzBuildIsRelayed() bool { return runtime.GOOS == "darwin" }
+
+func copyExecutable(src, dst string) error {
+	data, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	tmp := dst + ".part"
+	if err := os.WriteFile(tmp, data, 0o755); err != nil {
+		return err
+	}
+	return os.Rename(tmp, dst)
+}

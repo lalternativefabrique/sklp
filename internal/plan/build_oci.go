@@ -199,12 +199,13 @@ func NativeBuild(ctx context.Context, cfg NativeBuildConfig, stdout, stderr io.W
 	defer res.Close()
 
 	layout := filepath.Join(workRoot, "oci")
+	started := time.Now()
 	img, err := imagebuild.ExportImage(ctx, res, layout)
 	if err != nil {
 		fmt.Fprintf(stderr, "[sklp oci-build] export: %v\n", err)
 		return err
 	}
-	fmt.Fprintf(stdout, "[sklp oci-build] built %s manifest %s\n", imageRef, img.Manifest.Digest)
+	fmt.Fprintf(stdout, "[sklp oci-build] built %s manifest %s (export took %s)\n", imageRef, img.Manifest.Digest, tookSince(started))
 	if img.SingleLayerReason != "" {
 		fmt.Fprintf(stdout, "[sklp oci-build] base layers not reused, exported as one layer: %s\n", img.SingleLayerReason)
 	}
@@ -221,15 +222,17 @@ func NativeBuild(ctx context.Context, cfg NativeBuildConfig, stdout, stderr io.W
 		if rerr != nil {
 			return rerr
 		}
+		started := time.Now()
 		if err := space.InstallLocalImage(ctx, runtimeCache, imageRef, layout, img.Manifest.Digest.String(), img.ConfigJSON); err != nil {
 			fmt.Fprintf(stderr, "[sklp oci-build] install locally: %v\n", err)
 			return err
 		}
-		fmt.Fprintf(stdout, "[sklp oci-build] installed %s locally (no push)\n", imageRef)
+		fmt.Fprintf(stdout, "[sklp oci-build] installed %s locally (no push, took %s)\n", imageRef, tookSince(started))
 	}
 
 	if cfg.Push {
 		fmt.Fprintf(stdout, "[sklp oci-build] push %s\n", imageRef)
+		started := time.Now()
 		if err := space.PushOCILayout(ctx, layout, img.Manifest, imageRef); err != nil {
 			if looksLikeRegistryAuthFailure(err) {
 				fmt.Fprintf(stderr, "[sklp oci-build] push failed: %s\n",
@@ -240,7 +243,7 @@ func NativeBuild(ctx context.Context, cfg NativeBuildConfig, stdout, stderr io.W
 			fmt.Fprintf(stderr, "[sklp oci-build] push failed: %v\n", err)
 			return err
 		}
-		fmt.Fprintf(stdout, "[sklp oci-build] pushed %s@%s\n", imageRef, img.Manifest.Digest)
+		fmt.Fprintf(stdout, "[sklp oci-build] pushed %s@%s (took %s)\n", imageRef, img.Manifest.Digest, tookSince(started))
 	}
 
 	fmt.Fprintf(stdout, "[sklp oci-build] ok %s\n", imageRef)
@@ -576,4 +579,8 @@ func waitRollout(ctx context.Context, repo, image string, stdout, stderr io.Writ
 
 func init() {
 	localImageInstalled = space.LocalImageInstalled
+}
+
+func tookSince(t time.Time) string {
+	return time.Since(t).Round(100 * time.Millisecond).String()
 }

@@ -20,6 +20,7 @@ import (
 	"github.com/containerd/containerd/v2/pkg/archive/compression"
 	"github.com/distribution/reference"
 	"github.com/lalternativefabrique/sklp/space/spacenet"
+	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 )
 
@@ -288,12 +289,26 @@ func prepareImage(ctx context.Context, cacheRoot, ref, arch string) (string, err
 	// Record tag→digest now that the registry resolved it, so the next run of
 	// this tag can take the cache-only fast path above.
 	writeCachedDigest(cacheRoot, ref, arch, desc.Digest.Encoded())
+	if err := cacheImageConfig(ctx, cacheRoot, desc.Digest.Encoded(), fetcher, manifest.Config); err != nil {
+		return "", err
+	}
+	keep := keptBlobStore(cacheRoot)
 	return materializeRootfs(cacheRoot, desc.Digest.Encoded(), func(staging string) error {
+		if keep != "" {
+			if err := writeBlobOnce(filepath.Join(keep, desc.Digest.Encoded()), body); err != nil {
+				return err
+			}
+		}
 		owners := layerOwners{}
 		for _, layer := range manifest.Layers {
 			path := filepath.Join(blobDir, layer.Digest.Encoded())
 			if err := fetchLayerBlob(ctx, fetcher, layer, path); err != nil {
 				return err
+			}
+			if keep != "" {
+				if err := linkOrCopy(path, filepath.Join(keep, layer.Digest.Encoded())); err != nil {
+					return err
+				}
 			}
 			if err := applyLayerBlob(ctx, staging, path, owners); err != nil {
 				return err
@@ -740,4 +755,37 @@ func LocalImageInstalled(ref string) bool {
 	}
 	_, err = os.Stat(filepath.Join(root, "rootfs", dg, ".extracted"))
 	return err == nil
+}
+
+func writeBlobOnce(path string, data []byte) error {
+	if _, err := os.Stat(path); err == nil {
+		return nil
+	}
+	tmp := path + ".part"
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// cacheImageConfig stores the config of the manifest just resolved under
+// configs/<manifest digest>.json, where fetchImageConfig looks first, so the
+// pull does not resolve the tag again: a registry like Docker Hub counts each
+// manifest request against its anonymous pull limit.
+func cacheImageConfig(ctx context.Context, cacheRoot, manifestDigest string, fetcher remotes.Fetcher, config ocispec.Descriptor) error {
+	path := filepath.Join(cacheRoot, "configs", manifestDigest+".json")
+	if _, err := os.Stat(path); err == nil {
+		return nil
+	}
+	body, err := readAll(ctx, fetcher, config)
+	if err != nil {
+		return fmt.Errorf("image config: %w", err)
+	}
+	if digest.FromBytes(body) != config.Digest {
+		return fmt.Errorf("image config %s: downloaded bytes do not match its digest", config.Digest.Encoded())
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return writeBlobOnce(path, body)
 }

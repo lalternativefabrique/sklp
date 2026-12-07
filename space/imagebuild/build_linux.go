@@ -169,6 +169,9 @@ func Build(ctx context.Context, cacheRoot, workDir string, df *parse.Dockerfile,
 		}
 		opts.ContextDir = abs
 	}
+	if err := space.KeepBaseBlobs(cacheRoot); err != nil {
+		return Result{}, err
+	}
 	holder, inHolder := openStageHolder(ctx, steps, opts)
 	if holder != nil {
 		opts.fs = stageFS{holder: holder}
@@ -234,14 +237,20 @@ func build(ctx context.Context, cacheRoot, workDir string, df *parse.Dockerfile,
 	globalArgs := resolveGlobalArgs(df.GlobalArgs, opts.BuildArgs)
 
 	for i := range df.Stages {
+		if df.Stages[i].BaseStageRef == "" {
+			df.Stages[i].BaseImage = parse.Expand(df.Stages[i].BaseImage, globalArgs)
+		}
+	}
+	pullCtx, stopPulls := context.WithCancel(ctx)
+	bases, pullsDone := pullBasesAhead(pullCtx, cacheRoot, df.Stages, opts.Platform.Arch)
+	defer func() {
+		stopPulls()
+		<-pullsDone
+	}()
+
+	for i := range df.Stages {
 		st := &df.Stages[i]
 		raw := filepath.Join(workDir, fmt.Sprintf("stage-%d", i))
-		// Expand ${VAR} in the FROM image ref against the global-arg scope
-		// (e.g. FROM golang:${GO_VERSION}). Only image-ref FROMs; a FROM <stage>
-		// names a prior stage and is left untouched.
-		if st.BaseStageRef == "" {
-			st.BaseImage = parse.Expand(st.BaseImage, globalArgs)
-		}
 		stageLabel := st.BaseImage
 		if st.Name != "" {
 			stageLabel = st.Name + " (" + st.BaseImage + ")"
@@ -267,16 +276,22 @@ func build(ctx context.Context, cacheRoot, workDir string, df *parse.Dockerfile,
 			stageCfg[i] = space.BaseConfig{}
 		} else {
 			opts.progressf("  pulling + extracting base %s", st.BaseImage)
-			var baseRootfs string
-			var cfg space.BaseConfig
-			err := opts.timed("pull+extract base", func() error {
-				var e error
-				baseRootfs, cfg, e = space.PrepareImageWithConfigFor(ctx, cacheRoot, st.BaseImage, opts.Platform.Arch)
-				return e
-			})
-			if err != nil {
-				return Result{}, fmt.Errorf("stage %d: pull base %q: %w", i, st.BaseImage, err)
+			pull := bases[st.BaseImage]
+			var waited time.Duration
+			select {
+			case <-pull.done:
+			default:
+				started := time.Now()
+				<-pull.done
+				waited = time.Since(started)
 			}
+			if pull.took >= timedFloor {
+				opts.progressf("  ↳ pull+extract base took %.1fs (%.1fs of it waited here)", pull.took.Seconds(), waited.Seconds())
+			}
+			if pull.err != nil {
+				return Result{}, fmt.Errorf("stage %d: pull base %q: %w", i, st.BaseImage, pull.err)
+			}
+			baseRootfs, cfg := pull.rootfs, pull.cfg
 			src, lowers = baseRootfs, []string{baseRootfs}
 			stageCfg[i] = cfg
 			stageBase[i] = baseImage{ref: st.BaseImage, cacheRoot: cacheRoot, rootfs: baseRootfs}
@@ -1110,4 +1125,49 @@ func runCacheMounts(root string, caches []parse.CacheMount) ([]runnerbuild.Cache
 		})
 	}
 	return out, nil
+}
+
+type basePull struct {
+	done   chan struct{}
+	rootfs string
+	cfg    space.BaseConfig
+	took   time.Duration
+	err    error
+}
+
+// pullBasesAhead pulls the base image of every stage, in stage order and one
+// at a time, while the stages run: the base of a later stage is ready when the
+// stage before it is done. One at a time, because the pulls share the layer
+// download directory.
+func pullBasesAhead(ctx context.Context, cacheRoot string, stages []parse.Stage, arch string) (map[string]*basePull, <-chan struct{}) {
+	pulls := map[string]*basePull{}
+	var order []string
+	for _, st := range stages {
+		if st.BaseStageRef != "" || strings.EqualFold(st.BaseImage, "scratch") {
+			continue
+		}
+		if _, ok := pulls[st.BaseImage]; !ok {
+			pulls[st.BaseImage] = &basePull{done: make(chan struct{})}
+			order = append(order, st.BaseImage)
+		}
+	}
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		var failed error
+		for _, ref := range order {
+			p := pulls[ref]
+			if failed != nil {
+				p.err = fmt.Errorf("not pulled, an earlier base failed: %w", failed)
+				close(p.done)
+				continue
+			}
+			started := time.Now()
+			p.rootfs, p.cfg, p.err = space.PrepareImageWithConfigFor(ctx, cacheRoot, ref, arch)
+			p.took = time.Since(started)
+			failed = p.err
+			close(p.done)
+		}
+	}()
+	return pulls, finished
 }
