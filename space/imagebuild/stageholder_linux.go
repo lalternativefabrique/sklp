@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/lalternativefabrique/sklp/space/pinned"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,7 +14,10 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/lalternativefabrique/sklp/space/ociproc"
+	"github.com/lalternativefabrique/sklp/space/pinned"
 	"github.com/lalternativefabrique/sklp/space/runnerbuild"
 )
 
@@ -163,17 +165,38 @@ func (h *stageHolder) mountOverlay(ctx context.Context, lowers []string, upper, 
 		return h.run(ctx, "sh", "-c", `cd "$1" && shift && exec "$@"`, "sh", dir,
 			"mount", "-t", "overlay", "overlay", "-o", o, filepath.Base(merged))
 	}
+	// A volatile mount leaves this marker and the kernel then refuses the
+	// workdir, which a stage mounts again after it kept a layer aside.
+	_ = h.run(ctx, "rm", "-rf", filepath.Join(work, "work", "incompat"))
 	// Inside a user namespace overlay cannot write its trusted.* xattrs and
 	// degrades until dpkg fails with EXDEV/ESTALE; userxattr (5.11+) keeps
 	// opaque directories and whiteouts working, as rootless containerd does.
-	err = mount(opts + ",userxattr")
+	// Without volatile (5.10+) every file copied up from a lower layer is
+	// fsynced on its own: a hardlink farm over an earlier step's files takes
+	// minutes. syncLayer makes a kept layer durable instead.
+	err = mount(opts + ",userxattr,volatile")
 	if err == nil {
+		return nil
+	}
+	if mount(opts+",userxattr") == nil {
 		return nil
 	}
 	if plainErr := mount(opts); plainErr != nil {
 		return err
 	}
 	return nil
+}
+
+// syncLayer writes what a volatile overlay left unsynced in dir to disk.
+// syncfs on the overlay itself is a no-op when volatile, so it goes to the
+// filesystem holding the layer.
+func syncLayer(dir string) error {
+	f, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return unix.Syncfs(int(f.Fd()))
 }
 
 // shortOverlayOpts names every layer relative to merged's directory, through a

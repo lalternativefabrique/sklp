@@ -365,6 +365,9 @@ func (c *stepCache) keep(ctx context.Context, key string, held *os.File) error {
 	if err := c.h.run(ctx, "umount", c.raw); err != nil {
 		return fmt.Errorf("step cache: %w", err)
 	}
+	if err := syncLayer(c.upper); err != nil {
+		return fmt.Errorf("step cache: sync %s: %w", c.upper, err)
+	}
 	id := newLayerID()
 	if !c.store.claim(key, held, id, c.refresh) {
 		return c.keepOutOfTheStore(ctx, "another build keeps or uses this step")
