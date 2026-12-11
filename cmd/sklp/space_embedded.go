@@ -462,10 +462,8 @@ func spacePurgeCommand() cli.Command {
 				fmt.Fprintln(os.Stderr, "sklp space purge:", err)
 				return 1
 			}
-			// Read the volumes BEFORE the purge: once a space is gone there is
-			// nothing left to enumerate, and a data deletion must still be named.
 			volumes := volumesBySpace(ctx, reg)
-			reaped, err := reg.Purge(ctx)
+			reaped, err := reg.Purge(ctx, purgeProgress(os.Stdout, volumes))
 			if err != nil {
 				fmt.Fprintln(os.Stderr, "sklp space purge:", err)
 				return 1
@@ -501,6 +499,16 @@ func volumesBySpace(ctx context.Context, reg spaceapi.Registry) map[string][]str
 
 // qualifiedVolumes renders the volumes of the reaped spaces as space/volume, so
 // two spaces each holding a "pgdata" stay distinguishable.
+func purgeProgress(out io.Writer, volumes map[string][]string) func(string) {
+	return func(name string) {
+		if vols := volumes[name]; len(vols) > 0 {
+			fmt.Fprintf(out, "tearing down %s (volumes: %s)\n", name, strings.Join(vols, ", "))
+			return
+		}
+		fmt.Fprintf(out, "tearing down %s\n", name)
+	}
+}
+
 func qualifiedVolumes(bySpace map[string][]string, reaped []string) []string {
 	var out []string
 	for _, name := range reaped {
