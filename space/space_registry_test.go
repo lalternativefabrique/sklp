@@ -182,9 +182,13 @@ func TestRegistryPurge(t *testing.T) {
 	seedSpace(t, root, "live", []string{"sklp-deploy-live-x-0"}, nil)
 	seedSpace(t, root, "stale", nil, nil)
 
-	reaped, err := reg.Purge(context.Background())
+	var started []string
+	reaped, err := reg.Purge(context.Background(), func(name string) { started = append(started, name) })
 	if err != nil {
 		t.Fatalf("Purge: %v", err)
+	}
+	if len(started) != 1 || started[0] != "stale" {
+		t.Fatalf("onStart saw %v, want [stale]", started)
 	}
 	if len(reaped) != 1 || reaped[0] != "stale" {
 		t.Fatalf("purged %v, want [stale]", reaped)
@@ -217,7 +221,7 @@ func TestRegistryPurge_ContinueOnError(t *testing.T) {
 	seedSpace(t, root, "aaa", nil, []string{"vol"})
 	seedSpace(t, root, "zzz", nil, []string{"vol"})
 
-	reaped, err := reg.Purge(context.Background())
+	reaped, err := reg.Purge(context.Background(), nil)
 	if err == nil {
 		t.Fatal("Purge returned nil error despite a wedged space")
 	}

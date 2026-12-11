@@ -281,7 +281,7 @@ func (r *runcRegistry) Exec(ctx context.Context, name string, opts spaceapi.Exec
 
 // Purge tears down every space with no running container (the GC for the dev/ci
 // leak), volumes included. Returns the names reaped.
-func (r *runcRegistry) Purge(ctx context.Context) ([]string, error) {
+func (r *runcRegistry) Purge(ctx context.Context, onStart func(name string)) ([]string, error) {
 	names, err := r.spaceNames()
 	if err != nil {
 		return nil, err
@@ -291,6 +291,9 @@ func (r *runcRegistry) Purge(ctx context.Context) ([]string, error) {
 	for _, name := range names {
 		if r.hasRunningContainer(name) {
 			continue
+		}
+		if onStart != nil {
+			onStart(name)
 		}
 		// Continue on failure: one stuck space (e.g. a subuid-owned volume the
 		// operator cannot delete) must not freeze the GC for the rest.

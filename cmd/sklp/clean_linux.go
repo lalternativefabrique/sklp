@@ -113,7 +113,7 @@ func runClean(out io.Writer, in io.Reader, opts cleanOpts) int {
 		if reg, err := newSpaceRegistry(); err == nil {
 			ctx := context.Background()
 			volumes := volumesBySpace(ctx, reg)
-			if reaped, perr := reg.Purge(ctx); perr != nil {
+			if reaped, perr := reg.Purge(ctx, purgeProgress(out, volumes)); perr != nil {
 				fmt.Fprintf(out, "sklp clean: space purge: %v\n", perr)
 				rc = 1
 			} else if len(reaped) > 0 {

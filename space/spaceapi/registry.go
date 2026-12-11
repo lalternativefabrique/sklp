@@ -138,8 +138,9 @@ type Registry interface {
 
 	// Purge tears down every space that has no running container (the GC for the
 	// dev/ci leak), volumes included — same contract as Down. Returns the names
-	// reaped so the transport can report them.
-	Purge(ctx context.Context) ([]string, error)
+	// reaped so the transport can report them. onStart, when not nil, is called
+	// with each space's name before its teardown begins.
+	Purge(ctx context.Context, onStart func(name string)) ([]string, error)
 }
 
 // ExecIO is the stdio the transport supplies to Exec, so the Registry stays

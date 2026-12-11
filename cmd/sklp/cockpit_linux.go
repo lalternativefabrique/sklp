@@ -191,7 +191,7 @@ func purgeSpaces() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return reg.Purge(context.Background())
+	return reg.Purge(context.Background(), nil)
 }
 
 // streamLogs follows svc's logs in space via the control API, calling onLine per
