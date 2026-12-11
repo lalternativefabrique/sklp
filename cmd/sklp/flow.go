@@ -52,8 +52,8 @@ func flowCommand() cli.Command {
 				Long: "Diff the current branch vs --onto, push it and open a PR. CI then runs\n" +
 					"on the PR itself, so the pipeline is not executed here: running it\n" +
 					"locally too would do the same work twice on the same commit.\n\n" +
-					"--local runs the pipeline on this machine instead and pushes nothing,\n" +
-					"for checking a change before it leaves the laptop.",
+					"--local is the former name of `sklp ci local`: it runs the pipeline on\n" +
+					"this machine instead and pushes nothing.",
 				Flags: []cli.Flag{
 					ontoFlag,
 					{Name: "pipeline", Type: cli.StringFlag, Usage: "pipeline name under .sklp/pipelines/ to run with --local (empty = auto-select by scope match)"},
@@ -117,22 +117,42 @@ func runFlowEnd(args cli.Args) int {
 	if !args.Bool("local") && !args.Bool("no-test") {
 		return pushAndOpenPR(res)
 	}
+	return runLocalCI(res, args.String("pipeline"), args.Bool("no-test"), "sklp flow end")
+}
 
+func runCILocal(args cli.Args) int {
+	res, err := flow.End(flow.EndOptions{Onto: args.String("onto")})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "sklp ci local:", err)
+		return 1
+	}
+	fmt.Printf("branch %s vs %s — %d file(s) changed\n", res.Branch, res.Onto, len(res.Changed))
+	if len(res.Changed) == 0 {
+		fmt.Fprintf(os.Stderr, "nothing changed vs %s; nothing to run\n", res.Onto)
+		return 0
+	}
+	return runLocalCI(res, args.String("pipeline"), false, "sklp ci local")
+}
+
+// runLocalCI runs the pipelines the diff selects on this machine and pushes
+// nothing, so a change is checked before it leaves the laptop.
+func runLocalCI(res flow.EndResult, override string, dryRun bool, who string) int {
 	pipelinesDir := layout.New(".").PipelinesDir()
 
 	// Resolve which pipelines to run: explicit override, or auto-select by scope.
 	var selected []pipelineselect.SelectedPipeline
-	if override := args.String("pipeline"); override != "" {
+	if override != "" {
 		taskFile := filepath.Join(pipelinesDir, override+".yaml")
 		if _, err := os.Stat(taskFile); err != nil {
-			fmt.Fprintf(os.Stderr, "sklp flow end: pipeline %q not found at %s\n", override, taskFile)
+			fmt.Fprintf(os.Stderr, "%s: pipeline %q not found at %s\n", who, override, taskFile)
 			return 2
 		}
 		selected = []pipelineselect.SelectedPipeline{{Name: override, Path: taskFile}}
 	} else {
+		var err error
 		selected, err = pipelineselect.SelectPipelines(pipelinesDir, res.Branch, res.Changed)
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "sklp flow end:", err)
+			fmt.Fprintln(os.Stderr, who+":", err)
 			return 1
 		}
 		if len(selected) == 0 {
@@ -149,14 +169,10 @@ func runFlowEnd(args cli.Args) int {
 		names[i] = p.Name
 	}
 	fmt.Printf("%d pipeline(s) selected: %s\n", len(selected), strings.Join(names, ", "))
-	if args.Bool("no-test") {
+	if dryRun {
 		return 0
 	}
 
-	// Run ALL selected pipelines (no fail-fast) and aggregate the results so the
-	// summary is honest about every service, then gate push/PR on full green.
-	// A require: violation (e.g. a main-only pipeline selected on a feat branch)
-	// is a SKIP, not a failure — it never blocks push/PR.
 	var results []pipelineResult
 	firstFail := 0
 	// Same reason as `sklp run`: a pipeline spawns detached services whose only
@@ -171,7 +187,7 @@ func runFlowEnd(args cli.Args) int {
 		})
 		r := classifyRunErr(p.Name, runErr)
 		if r.state == pipelineFailed {
-			fmt.Fprintln(os.Stderr, "sklp flow end:", runErr)
+			fmt.Fprintln(os.Stderr, who+":", runErr)
 			if firstFail == 0 {
 				firstFail = r.code
 			}
@@ -179,7 +195,7 @@ func runFlowEnd(args cli.Args) int {
 		results = append(results, r)
 	}
 
-	fmt.Println("flow end summary:")
+	fmt.Println("local CI summary:")
 	for _, r := range results {
 		switch r.state {
 		case pipelinePassed:
@@ -191,12 +207,8 @@ func runFlowEnd(args cli.Args) int {
 		}
 	}
 	if firstFail != 0 {
-		// CI red: stop here, no push, no PR. The dev fixes and re-runs.
 		return firstFail
 	}
-
-	// --local stops here: it exists to check a change before it leaves the
-	// machine, so it never pushes.
 	return 0
 }
 
