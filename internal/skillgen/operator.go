@@ -32,7 +32,7 @@ var OperatorCommands = []string{
 	"sklp image-watch rolls <name> -project <id>",
 	"sklp flow start <name>",
 	"sklp flow end",
-	"sklp flow end --local",
+	"sklp ci local",
 	"sklp run ci",
 	"sklp run publish -only <scopes>",
 	"sklp dev",
@@ -73,7 +73,7 @@ func operatorSkill(v Vars) Skill {
 	b.WriteString("| cache size | `sklp cache status` / `sklp clean --dry-run` | see rules |\n\n")
 
 	b.WriteString("## Change lifecycle\n\n")
-	b.WriteString("```bash\nsklp flow start <name>     # worktree + branch feat/<name>; never work on main\n# ...edit, test...\nsklp flow end              # diff vs main, push, open the PR; CI runs on the PR\nsklp flow end --local      # run the pipeline here first, push nothing\n```\n\n")
+	b.WriteString("```bash\nsklp flow start <name>     # worktree + branch feat/<name>; never work on main\n# ...edit, test...\nsklp flow end              # diff vs main, push, open the PR; CI runs on the PR\nsklp ci local              # run this branch's CI here first, push nothing\n```\n\n")
 	b.WriteString("Merge on the remote (`gh pr merge`), then `git pull`. Publish images only from a clean `main`: `sklp run publish -only <scopes>`. `sklp run ci` runs the CI pipeline locally.\n\n")
 
 	b.WriteString("## Rules that are not negotiable\n\n")

@@ -74,13 +74,34 @@ func TestFlowEndFlagSurface(t *testing.T) {
 	}
 	aliases, ok := got["local"]
 	if !ok {
-		t.Fatal("--local is missing: it is the only way to run the pipeline here")
+		t.Fatal("--local is missing: agents and scripts still call `sklp flow end --local`")
 	}
 	if len(aliases) == 0 || aliases[0] != "test" {
 		t.Errorf("--local must keep its --test alias, got %v", aliases)
 	}
 	for _, want := range []string{"onto", "pipeline", "no-test"} {
 		if _, ok := got[want]; !ok {
+			t.Errorf("--%s is missing", want)
+		}
+	}
+}
+
+func TestCILocalRunsTheBranchPipelinesHere(t *testing.T) {
+	var local *cli.Command
+	for i, sub := range ciCommand().Sub {
+		if sub.Name == "local" {
+			local = &ciCommand().Sub[i]
+		}
+	}
+	if local == nil {
+		t.Fatal("sklp ci local is missing")
+	}
+	got := map[string]bool{}
+	for _, f := range local.Flags {
+		got[f.Name] = true
+	}
+	for _, want := range []string{"onto", "pipeline"} {
+		if !got[want] {
 			t.Errorf("--%s is missing", want)
 		}
 	}
