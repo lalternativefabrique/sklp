@@ -167,16 +167,8 @@ func imageGCAt(root string, dryRun bool, now time.Time) (ImageGCResult, error) {
 					return res, fmt.Errorf("remove space copy %s: %w", c, err)
 				}
 			}
-			if err := subidRemoveAll(dir); err != nil {
-				return res, fmt.Errorf("remove rootfs %s: %w", digest, err)
-			}
-			if err := os.Remove(filepath.Join(root, "configs", digest+".json")); err != nil && !os.IsNotExist(err) {
-				return res, fmt.Errorf("remove config %s: %w", digest, err)
-			}
-			for _, ref := range refs[digest] {
-				if err := os.Remove(filepath.Join(root, refCacheDir, ref)); err != nil && !os.IsNotExist(err) {
-					return res, fmt.Errorf("remove ref %s: %w", ref, err)
-				}
+			if err := removeImageGeneration(root, digest, refs[digest]); err != nil {
+				return res, err
 			}
 		}
 		res.Removed = append(res.Removed, RemovedImage{Digest: digest, Size: size, Reason: reason})
