@@ -118,51 +118,28 @@ func TestCollectBuildCache_DryRunRemovesNothing(t *testing.T) {
 	}
 }
 
-func TestCollectBuildCache_DropsToolchainCachePastBudget(t *testing.T) {
-	root := filepath.Join(t.TempDir(), "imagebuild")
-	big := filepath.Join(root, buildCacheMountsDir, "go-mod", "blob")
-	mustMkFile(t, big)
-	if err := os.Truncate(big, buildMountBudget+1); err != nil {
+func TestCollectBuildCache_SizeAloneRemovesNothing(t *testing.T) {
+	now := time.Now()
+	root := buildCacheFixture(t, map[string]time.Time{"used": now.Add(-time.Hour)})
+	for _, big := range []string{
+		filepath.Join(root, "rootfs", "used", "layer"),
+		filepath.Join(root, buildCacheMountsDir, "go-mod", "blob"),
+	} {
+		mustMkFile(t, big)
+		if err := os.Truncate(big, 64<<30); err != nil {
+			t.Fatal(err)
+		}
+	}
+	at := now.Add(-time.Hour)
+	if err := os.Chtimes(filepath.Join(root, "rootfs", "used"), at, at); err != nil {
 		t.Fatal(err)
 	}
-	mustMkFile(t, filepath.Join(root, buildCacheMountsDir, "go-build", "small"))
 
-	res, err := CollectBuildCache(root, BuildCacheGCOpts{})
+	res, err := CollectBuildCache(root, BuildCacheGCOpts{Now: now})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(root, buildCacheMountsDir, "go-mod")); !os.IsNotExist(err) {
-		t.Fatalf("go-mod past its budget was kept, removed=%v", res.Removed)
-	}
-	if _, err := os.Stat(filepath.Join(root, buildCacheMountsDir, "go-build", "small")); err != nil {
-		t.Fatal("go-build under its budget was dropped")
-	}
-}
-
-func TestCollectBuildCache_PastBudgetDropsLeastRecentlyUsedFirst(t *testing.T) {
-	now := time.Now()
-	used := map[string]time.Time{
-		"oldest": now.Add(-3 * time.Hour),
-		"middle": now.Add(-2 * time.Hour),
-		"newest": now.Add(-time.Hour),
-	}
-	root := buildCacheFixture(t, used)
-	for digest, at := range used {
-		layer := filepath.Join(root, "rootfs", digest, "layer")
-		mustMkFile(t, layer)
-		if err := os.Truncate(layer, baseImageBudget/2-1024); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chtimes(filepath.Join(root, "rootfs", digest), at, at); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	if _, err := CollectBuildCache(root, BuildCacheGCOpts{Now: now}); err != nil {
-		t.Fatal(err)
-	}
-	if extracted(root, "oldest") || !extracted(root, "middle") || !extracted(root, "newest") {
-		t.Fatalf("oldest=%v middle=%v newest=%v, want only oldest gone",
-			extracted(root, "oldest"), extracted(root, "middle"), extracted(root, "newest"))
+	if len(res.Removed) != 0 {
+		t.Fatalf("removed on size alone: %v", res.Removed)
 	}
 }

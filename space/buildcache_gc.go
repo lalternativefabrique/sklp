@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 
@@ -18,16 +17,13 @@ const (
 	buildCacheGCStamp   = "gc.stamp"
 
 	baseImageIdle        = 7 * 24 * time.Hour
-	baseImageBudget      = 12 << 30
-	buildMountBudget     = 8 << 30
 	buildCacheGCInterval = 6 * time.Hour
 )
 
 // BuildCacheGCOpts tunes one collection of an image-build cache root.
 type BuildCacheGCOpts struct {
 	DryRun bool
-	// Due skips the pass when one ran within buildCacheGCInterval: measuring
-	// the trees costs disk reads no build should pay every time.
+	// Due skips the pass when one ran within buildCacheGCInterval.
 	Due bool
 	Now time.Time
 }
@@ -75,10 +71,11 @@ func lockBuildCache(root string, how int) (*os.File, error) {
 	return f, nil
 }
 
-// CollectBuildCache bounds what image builds leave under root: a base image no
-// build used for baseImageIdle goes, then the least recently used ones past
-// baseImageBudget, and a toolchain cache past buildMountBudget is dropped
-// whole for the next build to refill.
+// CollectBuildCache removes the base images under root that no build used for
+// baseImageIdle: a FROM that moved to another tag leaves its previous image
+// behind, and nothing else ever takes it away. Size alone removes nothing, here
+// or in the toolchain caches: a large cache in daily use is doing its job, and
+// which of those to give up is the operator's call (`sklp clean`).
 //
 // It only runs while no build holds the cache. Nothing in a build pins a base
 // image for its whole length, so the alternative is deleting a lowerdir under
@@ -112,20 +109,11 @@ func CollectBuildCache(root string, opts BuildCacheGCOpts) (BuildCacheGCResult, 
 	if err := collectBaseImages(root, opts.DryRun, now, &res); err != nil {
 		return res, err
 	}
-	if err := collectBuildMounts(root, opts.DryRun, &res); err != nil {
-		return res, err
-	}
 	if !opts.DryRun {
 		_ = os.WriteFile(stamp, nil, 0o644)
 		_ = os.Chtimes(stamp, now, now)
 	}
 	return res, nil
-}
-
-type baseImageEntry struct {
-	digest string
-	size   int64
-	used   time.Time
 }
 
 func collectBaseImages(root string, dryRun bool, now time.Time, res *BuildCacheGCResult) error {
@@ -135,67 +123,27 @@ func collectBaseImages(root string, dryRun bool, now time.Time, res *BuildCacheG
 		return nil
 	}
 	mounted := mountedLowerDigests(rootfsDir)
-	var images []baseImageEntry
-	var total int64
+	refs := refsByDigest(root)
 	for _, e := range entries {
 		if !e.IsDir() || strings.HasSuffix(e.Name(), ".staging") {
 			continue
 		}
-		if mounted[e.Name()] {
+		digest := e.Name()
+		if mounted[digest] || now.Sub(rootfsLastUsed(rootfsDir, digest)) < baseImageIdle {
 			res.Kept++
 			continue
 		}
-		img := baseImageEntry{digest: e.Name(), size: dirSize(filepath.Join(rootfsDir, e.Name())), used: rootfsLastUsed(rootfsDir, e.Name())}
-		images = append(images, img)
-		total += img.size
-	}
-	sort.Slice(images, func(i, j int) bool { return images[i].used.Before(images[j].used) })
-
-	refs := refsByDigest(root)
-	for _, img := range images {
-		var reason string
-		switch {
-		case now.Sub(img.used) >= baseImageIdle:
-			reason = fmt.Sprintf("no build used it for %d days", int(baseImageIdle.Hours()/24))
-		case total > baseImageBudget:
-			reason = "base images over budget, least recently used"
-		default:
-			res.Kept++
-			continue
-		}
+		size := dirSize(filepath.Join(rootfsDir, digest))
 		if !dryRun {
-			if err := removeImageGeneration(root, img.digest, refs[img.digest]); err != nil {
+			if err := removeImageGeneration(root, digest, refs[digest]); err != nil {
 				return err
 			}
 		}
-		total -= img.size
-		res.Removed = append(res.Removed, BuildCacheRemoval{Name: "base image " + shortDigest(img.digest), Size: img.size, Reason: reason})
-		res.FreedBytes += img.size
-	}
-	return nil
-}
-
-func collectBuildMounts(root string, dryRun bool, res *BuildCacheGCResult) error {
-	dir := filepath.Join(root, buildCacheMountsDir)
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil
-	}
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		path := filepath.Join(dir, e.Name())
-		size := dirSize(path)
-		if size <= buildMountBudget {
-			continue
-		}
-		if !dryRun {
-			if err := subidRemoveAll(path); err != nil {
-				return fmt.Errorf("remove %s cache: %w", e.Name(), err)
-			}
-		}
-		res.Removed = append(res.Removed, BuildCacheRemoval{Name: e.Name() + " cache", Size: size, Reason: "over budget, the next build refills it"})
+		res.Removed = append(res.Removed, BuildCacheRemoval{
+			Name:   "base image " + shortDigest(digest),
+			Size:   size,
+			Reason: fmt.Sprintf("no build used it for %d days", int(baseImageIdle.Hours()/24)),
+		})
 		res.FreedBytes += size
 	}
 	return nil
