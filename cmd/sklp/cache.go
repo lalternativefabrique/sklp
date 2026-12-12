@@ -28,6 +28,7 @@ func cacheCommand() cli.Command {
 				Short: "Show local + remote cache state",
 				Flags: []cli.Flag{
 					{Name: "repo", Type: cli.StringFlag, StringDefault: ".", Usage: "repository root whose local cache should be inspected"},
+					{Name: "images", Type: cli.BoolFlag, Usage: "also measure the machine-wide image-build cache (walks every file in it)"},
 				},
 				Run: func(ctx context.Context, args cli.Args) int {
 					repoAbs, err := filepath.Abs(args.String("repo"))
@@ -39,7 +40,9 @@ func cacheCommand() cli.Command {
 						fmt.Fprintf(os.Stderr, "sklp cache status: %v\n", err)
 						return 1
 					}
-					writeBuildCacheStatus(os.Stdout)
+					if args.Bool("images") {
+						writeBuildCacheStatus(os.Stdout)
+					}
 					return 0
 				},
 			},
