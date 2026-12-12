@@ -241,6 +241,7 @@ func prepareImage(ctx context.Context, cacheRoot, ref, arch string) (string, err
 	if dg := readCachedDigest(cacheRoot, ref, arch); dg != "" {
 		rootfs := filepath.Join(cacheRoot, "rootfs", dg)
 		if _, err := os.Stat(filepath.Join(rootfs, ".extracted")); err == nil {
+			markRootfsUsed(cacheRoot, dg)
 			return rootfs, nil
 		}
 	}

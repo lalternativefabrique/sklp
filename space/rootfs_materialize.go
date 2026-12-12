@@ -21,6 +21,7 @@ func materializeRootfs(cacheRoot, digest string, fill func(staging string) error
 	}
 	dst := filepath.Join(rootfsDir, digest)
 	if _, err := os.Stat(filepath.Join(dst, ".extracted")); err == nil {
+		markRootfsUsed(cacheRoot, digest)
 		return dst, nil
 	}
 	unlock, err := lockDigest(rootfsDir, digest)

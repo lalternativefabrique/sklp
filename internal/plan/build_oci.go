@@ -163,6 +163,12 @@ func NativeBuild(ctx context.Context, cfg NativeBuildConfig, stdout, stderr io.W
 
 	cacheRoot := nativeImageCacheRoot()
 	buildCache := filepath.Join(cacheRoot, "buildcache")
+	defer collectBuildCacheAfterBuild(cacheRoot, stdout)
+	releaseCache, err := space.HoldBuildCache(cacheRoot)
+	if err != nil {
+		return err
+	}
+	defer releaseCache()
 
 	workParent := filepath.Join(cacheRoot, "work")
 	gcOrphanWorkDirs(workParent, time.Now())
@@ -458,6 +464,19 @@ func removeBuildWork(dir string) {
 }
 
 var removeBuildWorkFn = removeBuildWork
+
+// collectBuildCacheAfterBuild is advisory: a tree the collector cannot unlink
+// costs disk and must not fail a build that succeeded.
+func collectBuildCacheAfterBuild(cacheRoot string, out io.Writer) {
+	res, err := space.CollectBuildCache(cacheRoot, space.BuildCacheGCOpts{Due: true})
+	if err != nil {
+		fmt.Fprintf(out, "[sklp oci-build] image-build cache not collected: %v\n", err)
+		return
+	}
+	for _, r := range res.Removed {
+		fmt.Fprintf(out, "[sklp oci-build] dropped %s (%s)\n", r.Name, r.Reason)
+	}
+}
 
 // gcOrphanWorkDirs removes leftover build-* work dirs from previous runs that
 // were interrupted (Ctrl-C / SIGKILL) before their defer cleanup ran — so the

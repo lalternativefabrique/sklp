@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/lalternativefabrique/sklp/internal/cli"
+	"github.com/lalternativefabrique/sklp/internal/plan"
 	"github.com/lalternativefabrique/sklp/space"
 )
 
@@ -57,6 +58,9 @@ func cacheGCCommand() cli.Command {
 			}
 			if irc := runImageGC(os.Stdout, os.Stderr, dry); irc != 0 {
 				return irc
+			}
+			if brc := runBuildCacheGC(os.Stdout, os.Stderr, plan.NativeImageCacheRoot(), dry); brc != 0 {
+				return brc
 			}
 			return rc
 		},
@@ -128,6 +132,49 @@ func runImageGC(out, errOut io.Writer, dry bool) int {
 	if res.KeptMounted > 0 {
 		fmt.Fprintf(out, "  %d image(s) still mounted by a container, left in place\n", res.KeptMounted)
 	}
+	return 0
+}
+
+// writeBuildCacheStatus reports the machine-wide cache of image builds, which
+// every repo on the host shares.
+func writeBuildCacheStatus(w io.Writer) {
+	root := plan.NativeImageCacheRoot()
+	usage := space.MeasureBuildCache(root)
+	if len(usage) == 0 {
+		return
+	}
+	var total int64
+	for _, u := range usage {
+		total += u.Size
+	}
+	fmt.Fprintf(w, "image-build cache (all repos):\n  root:    %s\n  size:    %s\n", root, humanBytes(total))
+	for _, u := range usage {
+		if u.Entries > 0 {
+			fmt.Fprintf(w, "  %-17s %s (%d)\n", u.Name+":", humanBytes(u.Size), u.Entries)
+			continue
+		}
+		fmt.Fprintf(w, "  %-17s %s\n", u.Name+":", humanBytes(u.Size))
+	}
+}
+
+func runBuildCacheGC(out, errOut io.Writer, root string, dry bool) int {
+	res, err := space.CollectBuildCache(root, space.BuildCacheGCOpts{DryRun: dry})
+	if err != nil {
+		fmt.Fprintf(errOut, "sklp cache gc: %v\n", err)
+		return 1
+	}
+	if res.Busy {
+		fmt.Fprintln(out, "image-build cache: an image build is running, left as is")
+		return 0
+	}
+	verb := "reclaimed"
+	if dry {
+		verb = "would reclaim"
+	}
+	for _, r := range res.Removed {
+		fmt.Fprintf(out, "  %-32s %10s  %s\n", r.Name, humanBytes(r.Size), r.Reason)
+	}
+	fmt.Fprintf(out, "image-build cache: %s %s, %d base image(s) kept\n", verb, humanBytes(res.FreedBytes), res.Kept)
 	return 0
 }
 

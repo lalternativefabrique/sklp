@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"runtime"
 
@@ -31,3 +32,6 @@ func cacheGCCommand() cli.Command {
 		},
 	}
 }
+
+// writeBuildCacheStatus has nothing to report where images are not built natively.
+func writeBuildCacheStatus(io.Writer) {}

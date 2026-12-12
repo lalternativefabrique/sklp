@@ -21,7 +21,7 @@ import (
 func cacheCommand() cli.Command {
 	return cli.Command{
 		Name:  "cache",
-		Short: "Inspect the repo cache / collect the CI tool cache (status, gc)",
+		Short: "Inspect the repo and image-build caches / collect the machine caches (status, gc)",
 		Sub: []cli.Command{
 			{
 				Name:  "status",
@@ -39,6 +39,7 @@ func cacheCommand() cli.Command {
 						fmt.Fprintf(os.Stderr, "sklp cache status: %v\n", err)
 						return 1
 					}
+					writeBuildCacheStatus(os.Stdout)
 					return 0
 				},
 			},
