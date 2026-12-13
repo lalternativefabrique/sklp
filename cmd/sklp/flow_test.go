@@ -52,39 +52,78 @@ func TestClassifyRunErr(t *testing.T) {
 	})
 }
 
-// `flow end` opens a PR by default and leaves CI to the PR. The flag surface is
-// the contract users see, so it is asserted here: a stray --pr coming back, or
-// --local losing its --test alias, silently changes what the command does.
-func TestFlowEndFlagSurface(t *testing.T) {
-	var end *cli.Command
-	for i := range flowCommand().Sub {
-		if flowCommand().Sub[i].Name == "end" {
-			end = &flowCommand().Sub[i]
+func flowEndCommand(t *testing.T) cli.Command {
+	t.Helper()
+	for _, sub := range flowCommand().Sub {
+		if sub.Name == "end" {
+			return sub
 		}
 	}
-	if end == nil {
-		t.Fatal("flow end is missing")
-	}
+	t.Fatal("flow end is missing")
+	return cli.Command{}
+}
 
-	got := map[string][]string{}
-	for _, f := range end.Flags {
-		got[f.Name] = f.Aliases
+func TestFlowEndFlagSurface(t *testing.T) {
+	got := map[string]bool{}
+	for _, f := range flowEndCommand(t).Flags {
+		got[f.Name] = true
+		for _, a := range f.Aliases {
+			got[a] = true
+		}
 	}
-
-	if _, ok := got["pr"]; ok {
-		t.Error("--pr must be gone: opening a PR is the default now")
+	for _, gone := range []string{"pr", "local", "test", "pipeline"} {
+		if got[gone] {
+			t.Errorf("--%s must be gone: -ci chooses what flow end runs before it pushes", gone)
+		}
 	}
-	aliases, ok := got["local"]
-	if !ok {
-		t.Fatal("--local is missing: agents and scripts still call `sklp flow end --local`")
-	}
-	if len(aliases) == 0 || aliases[0] != "test" {
-		t.Errorf("--local must keep its --test alias, got %v", aliases)
-	}
-	for _, want := range []string{"onto", "pipeline", "skip", "no-test"} {
-		if _, ok := got[want]; !ok {
+	for _, want := range []string{"onto", "ci", "skip", "no-test"} {
+		if !got[want] {
 			t.Errorf("--%s is missing", want)
 		}
+	}
+}
+
+func TestFlowEndSelection(t *testing.T) {
+	cases := []struct {
+		name    string
+		argv    []string
+		want    ciSelection
+		wantRun bool
+		wantErr bool
+	}{
+		{name: "no -ci pushes without CI"},
+		{name: "names", argv: []string{"-ci", "ci,secops"}, want: ciSelection{Only: []string{"ci", "secops"}}, wantRun: true},
+		{name: "names and skip", argv: []string{"-ci", "ci, secops", "-skip", "secops"}, want: ciSelection{Only: []string{"ci", "secops"}, Skip: []string{"secops"}}, wantRun: true},
+		{name: "auto", argv: []string{"-ci", "auto", "-skip", "secops,dast"}, want: ciSelection{Skip: []string{"secops", "dast"}}, wantRun: true},
+		{name: "auto with names", argv: []string{"-ci", "auto,ci"}, wantErr: true},
+		{name: "skip without ci", argv: []string{"-skip", "secops"}, wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			args, err := cli.ParseLeaf(flowEndCommand(t), tc.argv)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sel, run, err := flowEndSelection(args)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("want an error")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if run != tc.wantRun || fmt.Sprint(sel) != fmt.Sprint(tc.want) {
+				t.Errorf("got %v run=%v, want %v run=%v", sel, run, tc.want, tc.wantRun)
+			}
+		})
+	}
+}
+
+func TestFlowEndRefusesLocal(t *testing.T) {
+	if _, err := cli.ParseLeaf(flowEndCommand(t), []string{"--local"}); err == nil {
+		t.Error("flow end --local must be refused")
 	}
 }
 

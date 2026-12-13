@@ -2,12 +2,8 @@
 //
 //	flow start <name>  opens branch feat/<name> in a dedicated worktree (or
 //	                   in place with --branch), starting from --onto (main).
-//	flow end           diffs the current branch against --onto (main) and
-//	                   runs the CI pipeline scoped to the impacted services.
-//
-// The Run bodies are thin transport glue: git mechanics live in internal/flow,
-// and `flow end` reuses the existing runner (runRunVerb) instead of
-// reimplementing the CI — it just feeds the target ref as -base-ref.
+//	flow end           pushes the branch and opens its PR into --onto (main),
+//	                   once the pipelines -ci names pass on this machine.
 package main
 
 import (
@@ -48,17 +44,17 @@ func flowCommand() cli.Command {
 			},
 			{
 				Name:  "end",
-				Short: "Push the branch and open a PR into --onto; CI runs on the PR",
-				Long: "Diff the current branch vs --onto, push it and open a PR. CI then runs\n" +
-					"on the PR itself, so the pipeline is not executed here: running it\n" +
-					"locally too would do the same work twice on the same commit.\n\n" +
-					"--local is the former name of `sklp ci run`: it runs the CI on this\n" +
-					"machine instead and pushes nothing.",
-				Flags: append([]cli.Flag{
+				Short: "Push the branch and open a PR into --onto, after the CIs -ci names pass here",
+				Long: "Diff the current branch vs --onto, push it and open a PR.\n\n" +
+					"-ci runs pipelines on this machine first and pushes only when they all\n" +
+					"pass: -ci ci,secops runs those, -ci auto runs those whose scope the\n" +
+					"diff touches. -skip leaves pipelines out of that selection.",
+				Flags: []cli.Flag{
 					ontoFlag,
-					{Name: "local", Aliases: []string{"test"}, Type: cli.BoolFlag, Usage: "deprecated, use `sklp ci run`: run the CI on this machine instead of opening a PR"},
-					{Name: "no-test", Type: cli.BoolFlag, Usage: "only show the diff + impacted scope; do nothing else"},
-				}, ciSelectionFlags()...),
+					{Name: "ci", Type: cli.StringSliceFlag, Usage: "pipelines under .sklp/pipelines/ to run here before pushing, comma-separated; `auto` = by scope"},
+					{Name: "skip", Type: cli.StringSliceFlag, Usage: "with -ci, leave these pipelines out (comma-separated), e.g. -skip secops"},
+					{Name: "no-test", Type: cli.BoolFlag, Usage: "only show the diff and the pipelines -ci would run; push nothing"},
+				},
 				Run: func(ctx context.Context, args cli.Args) int {
 					return runFlowEnd(args)
 				},
@@ -95,7 +91,37 @@ func runFlowStart(args cli.Args) int {
 	return 0
 }
 
+// ciAuto as a -ci value selects the pipelines by the diff's scopes.
+const ciAuto = "auto"
+
+// flowEndSelection reads -ci and -skip. run is false when -ci is absent:
+// flow end then pushes without running anything here.
+func flowEndSelection(args cli.Args) (sel ciSelection, run bool, err error) {
+	names := splitNames(args.StringSlice("ci"))
+	skip := splitNames(args.StringSlice("skip"))
+	if len(names) == 0 {
+		if len(skip) > 0 {
+			return ciSelection{}, false, errors.New("-skip needs -ci (e.g. -ci auto -skip secops)")
+		}
+		return ciSelection{}, false, nil
+	}
+	for _, n := range names {
+		if n == ciAuto {
+			if len(names) > 1 {
+				return ciSelection{}, false, errors.New("-ci auto cannot be combined with pipeline names")
+			}
+			return ciSelection{Skip: skip}, true, nil
+		}
+	}
+	return ciSelection{Only: names, Skip: skip}, true, nil
+}
+
 func runFlowEnd(args cli.Args) int {
+	sel, runCI, err := flowEndSelection(args)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "sklp flow end:", err)
+		return 2
+	}
 	res, err := flow.End(flow.EndOptions{Onto: args.String("onto")})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "sklp flow end:", err)
@@ -110,16 +136,17 @@ func runFlowEnd(args cli.Args) int {
 		fmt.Fprintf(os.Stderr, "nothing changed vs %s; skipping tests\n", res.Onto)
 		return 0
 	}
-	// Default path: push and open the PR. CI runs on the PR, so the pipeline
-	// is deliberately NOT executed here — doing both would run the same
-	// pipeline twice on the same commit, and the node runs one at a time.
-	if !args.Bool("local") && !args.Bool("no-test") {
-		return pushAndOpenPR(res)
+	dryRun := args.Bool("no-test")
+	if runCI {
+		if code := runLocalCI(res, sel, dryRun, "sklp flow end"); code != 0 {
+			fmt.Fprintln(os.Stderr, "sklp flow end: CI failed, nothing pushed")
+			return code
+		}
 	}
-	if args.Bool("local") {
-		fmt.Fprintln(os.Stderr, "sklp flow end --local is deprecated: use `sklp ci run`")
+	if dryRun {
+		return 0
 	}
-	return runLocalCI(res, ciSelectionFromArgs(args), args.Bool("no-test"), "sklp flow end")
+	return pushAndOpenPR(res)
 }
 
 func runCIHere(args cli.Args) int {
