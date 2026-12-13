@@ -107,20 +107,24 @@ func ciCommand() cli.Command {
 	idPos := []cli.Positional{{Name: "run-id", Required: false}}
 	return cli.Command{
 		Name:  "ci",
-		Short: "Run CI here (local) or follow a remote run (status | watch)",
+		Short: "Run the branch CI here (run) or follow a remote run (status | watch)",
 		Sub: []cli.Command{
 			{Name: "status", Short: "Show a run's current status (no tail)", Flags: ciFlags(), Positionals: idPos, Run: run(ciStatus)},
 			{Name: "watch", Short: "Replay + tail a run's logs until it completes", Flags: ciFlags(), Positionals: idPos, Run: watchRun},
 			{
-				Name:  "local",
-				Short: "Run this branch's CI on this machine, push nothing",
+				Name:    "run",
+				Aliases: []string{"local"},
+				Short:   "Run this branch's CI on this machine, push nothing",
 				Long: "Diff the current branch vs --onto and run, here, the pipelines whose\n" +
-					"scope the diff touches. Nothing is pushed and no PR is opened.",
-				Flags: []cli.Flag{
+					"scope the diff touches. Nothing is pushed and no PR is opened.\n\n" +
+					"-pipeline runs the named pipelines instead of the scope selection;\n" +
+					"-skip leaves pipelines out (e.g. -skip secops). A -skip naming a\n" +
+					"pipeline the repository does not have is ignored.",
+				Flags: append([]cli.Flag{
 					{Name: "onto", Type: cli.StringFlag, StringDefault: "main", Usage: "target ref the branch diffs against"},
-					{Name: "pipeline", Type: cli.StringFlag, Usage: "pipeline name under .sklp/pipelines/ to run (empty = auto-select by scope match)"},
-				},
-				Run: func(ctx context.Context, args cli.Args) int { return runCILocal(args) },
+					{Name: "dry-run", Type: cli.BoolFlag, Usage: "list the pipelines that would run; run nothing"},
+				}, ciSelectionFlags()...),
+				Run: func(ctx context.Context, args cli.Args) int { return runCIHere(args) },
 			},
 		},
 	}
