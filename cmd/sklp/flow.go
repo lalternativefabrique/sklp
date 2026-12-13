@@ -52,14 +52,13 @@ func flowCommand() cli.Command {
 				Long: "Diff the current branch vs --onto, push it and open a PR. CI then runs\n" +
 					"on the PR itself, so the pipeline is not executed here: running it\n" +
 					"locally too would do the same work twice on the same commit.\n\n" +
-					"--local is the former name of `sklp ci local`: it runs the pipeline on\n" +
-					"this machine instead and pushes nothing.",
-				Flags: []cli.Flag{
+					"--local is the former name of `sklp ci run`: it runs the CI on this\n" +
+					"machine instead and pushes nothing.",
+				Flags: append([]cli.Flag{
 					ontoFlag,
-					{Name: "pipeline", Type: cli.StringFlag, Usage: "pipeline name under .sklp/pipelines/ to run with --local (empty = auto-select by scope match)"},
-					{Name: "local", Aliases: []string{"test"}, Type: cli.BoolFlag, Usage: "run the pipeline on this machine instead of opening a PR"},
+					{Name: "local", Aliases: []string{"test"}, Type: cli.BoolFlag, Usage: "deprecated, use `sklp ci run`: run the CI on this machine instead of opening a PR"},
 					{Name: "no-test", Type: cli.BoolFlag, Usage: "only show the diff + impacted scope; do nothing else"},
-				},
+				}, ciSelectionFlags()...),
 				Run: func(ctx context.Context, args cli.Args) int {
 					return runFlowEnd(args)
 				},
@@ -117,13 +116,16 @@ func runFlowEnd(args cli.Args) int {
 	if !args.Bool("local") && !args.Bool("no-test") {
 		return pushAndOpenPR(res)
 	}
-	return runLocalCI(res, args.String("pipeline"), args.Bool("no-test"), "sklp flow end")
+	if args.Bool("local") {
+		fmt.Fprintln(os.Stderr, "sklp flow end --local is deprecated: use `sklp ci run`")
+	}
+	return runLocalCI(res, ciSelectionFromArgs(args), args.Bool("no-test"), "sklp flow end")
 }
 
-func runCILocal(args cli.Args) int {
+func runCIHere(args cli.Args) int {
 	res, err := flow.End(flow.EndOptions{Onto: args.String("onto")})
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "sklp ci local:", err)
+		fmt.Fprintln(os.Stderr, "sklp ci run:", err)
 		return 1
 	}
 	fmt.Printf("branch %s vs %s — %d file(s) changed\n", res.Branch, res.Onto, len(res.Changed))
@@ -131,44 +133,115 @@ func runCILocal(args cli.Args) int {
 		fmt.Fprintf(os.Stderr, "nothing changed vs %s; nothing to run\n", res.Onto)
 		return 0
 	}
-	return runLocalCI(res, args.String("pipeline"), false, "sklp ci local")
+	return runLocalCI(res, ciSelectionFromArgs(args), args.Bool("dry-run"), "sklp ci run")
+}
+
+func ciSelectionFlags() []cli.Flag {
+	return []cli.Flag{
+		{Name: "pipeline", Type: cli.StringSliceFlag, Usage: "run exactly these pipelines under .sklp/pipelines/, whatever the diff (repeatable or comma-separated; empty = select by scope)"},
+		{Name: "skip", Type: cli.StringSliceFlag, Usage: "leave these pipelines out of the run (repeatable or comma-separated), e.g. -skip secops"},
+	}
+}
+
+// ciSelection is what the caller asked for: Only replaces the scope
+// selection, Skip is taken out of whichever selection applies.
+type ciSelection struct {
+	Only []string
+	Skip []string
+}
+
+func ciSelectionFromArgs(args cli.Args) ciSelection {
+	return ciSelection{Only: splitNames(args.StringSlice("pipeline")), Skip: splitNames(args.StringSlice("skip"))}
+}
+
+func splitNames(values []string) []string {
+	var names []string
+	for _, v := range values {
+		for _, n := range strings.Split(v, ",") {
+			if n = strings.TrimSpace(n); n != "" {
+				names = append(names, n)
+			}
+		}
+	}
+	return names
+}
+
+// choosePipelines resolves the pipelines to run and those -skip took out.
+// A -skip naming no pipeline of the repository is not an error: one caller
+// passes the same -skip to every repository, and some have no such pipeline.
+func choosePipelines(pipelinesDir, branch string, changed []string, sel ciSelection) (run, skipped []pipelineselect.SelectedPipeline, err error) {
+	var candidates []pipelineselect.SelectedPipeline
+	if len(sel.Only) > 0 {
+		for _, name := range sel.Only {
+			path := filepath.Join(pipelinesDir, name+".yaml")
+			if _, statErr := os.Stat(path); statErr != nil {
+				return nil, nil, fmt.Errorf("pipeline %q not found at %s", name, path)
+			}
+			candidates = append(candidates, pipelineselect.SelectedPipeline{Name: name, Path: path})
+		}
+	} else {
+		candidates, err = pipelineselect.SelectPipelines(pipelinesDir, branch, changed)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	for _, p := range candidates {
+		if skipNamed(sel.Skip, p) {
+			skipped = append(skipped, p)
+		} else {
+			run = append(run, p)
+		}
+	}
+	return run, skipped, nil
+}
+
+func skipNamed(skip []string, p pipelineselect.SelectedPipeline) bool {
+	file := strings.TrimSuffix(filepath.Base(p.Path), ".yaml")
+	for _, s := range skip {
+		if s == p.Name || s == file {
+			return true
+		}
+	}
+	return false
+}
+
+func pipelineNames(ps []pipelineselect.SelectedPipeline) string {
+	names := make([]string, len(ps))
+	for i, p := range ps {
+		names[i] = p.Name
+	}
+	return strings.Join(names, ", ")
 }
 
 // runLocalCI runs the pipelines the diff selects on this machine and pushes
 // nothing, so a change is checked before it leaves the laptop.
-func runLocalCI(res flow.EndResult, override string, dryRun bool, who string) int {
+func runLocalCI(res flow.EndResult, sel ciSelection, dryRun bool, who string) int {
 	pipelinesDir := layout.New(".").PipelinesDir()
 
-	// Resolve which pipelines to run: explicit override, or auto-select by scope.
-	var selected []pipelineselect.SelectedPipeline
-	if override != "" {
-		taskFile := filepath.Join(pipelinesDir, override+".yaml")
-		if _, err := os.Stat(taskFile); err != nil {
-			fmt.Fprintf(os.Stderr, "%s: pipeline %q not found at %s\n", who, override, taskFile)
+	selected, skipped, err := choosePipelines(pipelinesDir, res.Branch, res.Changed, sel)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, who+":", err)
+		if len(sel.Only) > 0 {
 			return 2
 		}
-		selected = []pipelineselect.SelectedPipeline{{Name: override, Path: taskFile}}
-	} else {
-		var err error
-		selected, err = pipelineselect.SelectPipelines(pipelinesDir, res.Branch, res.Changed)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, who+":", err)
-			return 1
-		}
-		if len(selected) == 0 {
-			fmt.Println("no pipeline scope matches the diff; nothing to run")
-			for _, f := range res.Changed {
-				fmt.Printf("  %s\n", f)
-			}
+		return 1
+	}
+	if len(skipped) > 0 {
+		fmt.Printf("%d pipeline(s) skipped on request: %s\n", len(skipped), pipelineNames(skipped))
+	}
+	if len(selected) == 0 {
+		if len(skipped) > 0 {
+			fmt.Println("every selected pipeline was skipped; nothing to run")
 			return 0
 		}
+		fmt.Println("no pipeline scope matches the diff; nothing to run")
+		for _, f := range res.Changed {
+			fmt.Printf("  %s\n", f)
+		}
+		return 0
 	}
 
-	names := make([]string, len(selected))
-	for i, p := range selected {
-		names[i] = p.Name
-	}
-	fmt.Printf("%d pipeline(s) selected: %s\n", len(selected), strings.Join(names, ", "))
+	fmt.Printf("%d pipeline(s) selected: %s\n", len(selected), pipelineNames(selected))
 	if dryRun {
 		return 0
 	}
@@ -195,7 +268,10 @@ func runLocalCI(res flow.EndResult, override string, dryRun bool, who string) in
 		results = append(results, r)
 	}
 
-	fmt.Println("local CI summary:")
+	fmt.Println("CI summary:")
+	for _, p := range skipped {
+		fmt.Printf("  %-12s ⏭ skipped (-skip)\n", p.Name)
+	}
 	for _, r := range results {
 		switch r.state {
 		case pipelinePassed:
