@@ -266,7 +266,7 @@ func secretsPassphraseEnv(repoPath string) []string {
 	return []string{stackconfig.PassphraseEnv + "=" + v}
 }
 
-var sharedCacheSubdirs = []string{"go/pkg/mod", "go-build", "npm", "pnpm-store", "cargo"}
+var sharedCacheSubdirs = []string{"go/pkg/mod", "go-build", "npm", "pnpm-store", "cargo", "sklp-tools"}
 
 func ensureSharedCacheDirs(shared string) error {
 	for _, sub := range sharedCacheSubdirs {
@@ -281,7 +281,7 @@ func ensureSharedCacheDirs(shared string) error {
 // Two mount points are in play (see runViaSpace):
 //
 //	/cache-shared — caches safe for concurrent writers (go modules and build
-//	                cache, pnpm store, npm cache, cargo registry), shared by
+//	                cache, pnpm store, npm cache, cargo registry, toolchains), shared by
 //	                every task and worktree so a fresh checkout starts warm.
 //	/cache        — HOME/GOTMPDIR: per-task scratch.
 func writableCacheEnv() []string {
@@ -290,7 +290,7 @@ func writableCacheEnv() []string {
 		"XDG_CACHE_HOME=/cache/.cache",
 		"XDG_DATA_HOME=/cache/.local/share",
 		"XDG_CONFIG_HOME=/cache/.config",
-		"SKLP_TOOLS_CACHE=/cache/sklp-tools",
+		"SKLP_TOOLS_CACHE=/cache-shared/sklp-tools",
 		"GOPATH=/cache-shared/go",
 		"GOMODCACHE=/cache-shared/go/pkg/mod",
 		"GOCACHE=/cache-shared/go-build",
