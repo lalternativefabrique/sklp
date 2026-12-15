@@ -573,6 +573,7 @@ func RunPipeline(ctx context.Context, p Pipeline, opts PipelineRunOptions) (Pipe
 				stepMu.Unlock()
 			}
 			rep.StepStarted(ev.Name)
+			fmt.Fprintf(logF, "[sklp] step %q started %s\n", ev.Name, time.Now().Format("15:04:05.000"))
 
 			// Log the requested services (mirrors pre-2.1 behaviour).
 			if st, ok := stepByName[ev.Name]; ok && len(st.Services) > 0 {
@@ -620,6 +621,7 @@ func RunPipeline(ctx context.Context, p Pipeline, opts PipelineRunOptions) (Pipe
 				t.Flush()
 			}
 			st.lineW.Flush()
+			fmt.Fprintf(logF, "[sklp] step %q %s in %s\n", name, ev.Status, ev.Duration.Round(time.Millisecond))
 
 			stepMu.Lock()
 			stepActive = false

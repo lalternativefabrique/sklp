@@ -189,6 +189,12 @@ func (r *toolResolver) resolveBinary(ctx context.Context, name, version string) 
 	}
 
 	// 2. Native registry.
+	unlock, err := lockToolInstall(r.cacheDir, name, version)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
+
 	if _, ok := toolchain.Get(name); ok {
 		fmt.Fprintf(r.log, "[sklp] tools: installing %s@%s (native)\n", name, version)
 		bin, err := toolchain.Install(ctx, name, version, r.cacheDir)

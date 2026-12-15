@@ -320,6 +320,9 @@ func stripVolatile(b []byte) string {
 		if strings.HasPrefix(ln, "# repo:") {
 			continue
 		}
+		if strings.HasPrefix(ln, "[sklp] step ") && (strings.Contains(ln, " started ") || strings.Contains(ln, " in ")) {
+			continue
+		}
 		out = append(out, ln)
 	}
 	return strings.Join(out, "\n")
