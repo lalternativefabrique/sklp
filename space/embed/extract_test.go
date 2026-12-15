@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestExtractWritesExecutable(t *testing.T) {
@@ -97,5 +98,73 @@ func TestExtractRejectsUnexpectedHash(t *testing.T) {
 	_, err := extract(cache, "runc", sumHex([]byte("expected")), []byte("tampered"))
 	if err == nil {
 		t.Fatal("expected hash mismatch for tampered embedded binary")
+	}
+}
+
+func TestExtractTrustsStampWithoutReadingBinary(t *testing.T) {
+	cache := t.TempDir()
+	content := []byte("runc-bytes")
+	path, err := extract(cache, "runc", sumHex(content), content)
+	if err != nil {
+		t.Fatalf("extract: %v", err)
+	}
+	if err := os.Chmod(path, 0o111); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := extract(cache, "runc", sumHex(content), content); err != nil {
+		t.Fatalf("second extract: %v", err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o111 {
+		t.Fatalf("binary was read or rewritten despite a matching stamp: mode %v", info.Mode().Perm())
+	}
+}
+
+func TestExtractRewritesBinaryChangedBehindStamp(t *testing.T) {
+	cache := t.TempDir()
+	content := []byte("runc-bytes")
+	path, err := extract(cache, "runc", sumHex(content), content)
+	if err != nil {
+		t.Fatalf("extract: %v", err)
+	}
+	if err := os.WriteFile(path, []byte("tampered!!"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	future := time.Now().Add(time.Hour)
+	if err := os.Chtimes(path, future, future); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := extract(cache, "runc", sumHex(content), content); err != nil {
+		t.Fatalf("second extract: %v", err)
+	}
+	got, _ := os.ReadFile(path)
+	if string(got) != string(content) {
+		t.Fatalf("changed binary not restored: got %q", got)
+	}
+}
+
+func TestExtractRewritesStamplessMismatch(t *testing.T) {
+	cache := t.TempDir()
+	content := []byte("runc-bytes")
+	dir := filepath.Join(cache, "runtime", "bin")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "runc")
+	if err := os.WriteFile(path, []byte("other"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := extract(cache, "runc", sumHex(content), content); err != nil {
+		t.Fatalf("extract: %v", err)
+	}
+	got, _ := os.ReadFile(path)
+	if string(got) != string(content) {
+		t.Fatalf("got %q", got)
+	}
+	if _, err := os.Stat(path + ".sha256"); err != nil {
+		t.Fatalf("stamp not written: %v", err)
 	}
 }
