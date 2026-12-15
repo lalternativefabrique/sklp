@@ -68,14 +68,15 @@ func RunAgentSpace(ctx context.Context, cfg AgentConfig) error {
 		return fmt.Errorf("agent space: build rootfs: %w", err)
 	}
 
-	// The module cache is the CI's own, content-addressed and safe to share;
-	// HOME and the build cache are this agent's, like a CI task's bucket.
+	// The CI's shared caches are safe for concurrent writers; HOME is this
+	// agent's, like a CI task's bucket.
 	sharedCache := filepath.Join(sp.CacheRoot(), "ci-toolcache", "shared")
 	agentCache := filepath.Join(sp.CacheRoot(), "agent-toolcache", name)
-	for _, dir := range []string{filepath.Join(sharedCache, "go/pkg/mod"), filepath.Join(agentCache, "go-tmp"), filepath.Join(agentCache, ".cache/go-build")} {
-		if err := ensurePrivateDir(dir); err != nil {
-			return fmt.Errorf("agent space: cache dir: %w", err)
-		}
+	if err := ensureSharedCacheDirs(sharedCache); err != nil {
+		return fmt.Errorf("agent space: %w", err)
+	}
+	if err := ensurePrivateDir(filepath.Join(agentCache, "go-tmp")); err != nil {
+		return fmt.Errorf("agent space: cache dir: %w", err)
 	}
 
 	mounts := []DevMount{

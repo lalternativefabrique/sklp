@@ -93,24 +93,18 @@ func runViaSpace(ctx context.Context, cfg Config) (string, error) {
 	// node/pnpm) would try to write under /root and abort. The bundle's
 	// tmpfs /tmp is only 2g — too small for a real build's $WORK + go-build
 	// cache + module cache (a full `go test ./...` overflows it with "no space
-	// left on device"). Two cache tiers:
-	//   /cache-shared — GOMODCACHE/GOPATH: content-addressable, concurrent-read
-	//                   safe; shared across all tasks to avoid N-fold duplication.
-	//   /cache        — GOCACHE/GOTMPDIR + HOME: writer-sensitive per-task state.
+	// left on device"). Two cache tiers, see writableCacheEnv.
 	sharedCacheDir := filepath.Join(space.CacheRoot(), "ci-toolcache", "shared")
-	// Keyed like the space itself (task + checkout digest): HOME/GOCACHE/GOTMPDIR
-	// are writer-sensitive, so two worktrees running the same task must not share
-	// them. GOMODCACHE stays in /cache-shared — content-addressed, safe to share.
+	// Keyed like the space itself (task + checkout digest): HOME and GOTMPDIR are
+	// per-run scratch, so two worktrees running the same task must not share them.
 	taskCacheDir := filepath.Join(space.CacheRoot(), "ci-toolcache", ciSpaceName(cfg.TaskName, cfg.RepoPath))
 	// Pre-create the dirs the env points at: go refuses to mkdir GOTMPDIR, and a
 	// bind source must exist. The container root maps to the host uid, so private
 	// owner-only dirs are writable without making cache state world-writable.
-	for _, sub := range []string{"go/pkg/mod"} {
-		if err := ensurePrivateDir(filepath.Join(sharedCacheDir, sub)); err != nil {
-			return "", fmt.Errorf("spawner(embedded): shared cache dir: %w", err)
-		}
+	if err := ensureSharedCacheDirs(sharedCacheDir); err != nil {
+		return "", fmt.Errorf("spawner(embedded): %w", err)
 	}
-	for _, sub := range []string{"go-tmp", ".cache/go-build"} {
+	for _, sub := range []string{"go-tmp"} {
 		if err := ensurePrivateDir(filepath.Join(taskCacheDir, sub)); err != nil {
 			return "", fmt.Errorf("spawner(embedded): task cache dir: %w", err)
 		}
@@ -270,11 +264,24 @@ func secretsPassphraseEnv(repoPath string) []string {
 	return []string{stackconfig.PassphraseEnv + "=" + v}
 }
 
+var sharedCacheSubdirs = []string{"go/pkg/mod", "go-build", "npm", "pnpm-store", "cargo"}
+
+func ensureSharedCacheDirs(shared string) error {
+	for _, sub := range sharedCacheSubdirs {
+		if err := ensurePrivateDir(filepath.Join(shared, sub)); err != nil {
+			return fmt.Errorf("shared cache dir: %w", err)
+		}
+	}
+	return nil
+}
+
 // writableCacheEnv redirects every tool cache off the read-only rootfs.
 // Two mount points are in play (see runViaSpace):
 //
-//	/cache-shared — GOPATH/GOMODCACHE: content-addressable, shared across tasks.
-//	/cache        — GOCACHE/GOTMPDIR + HOME: per-task, writer-sensitive.
+//	/cache-shared — caches safe for concurrent writers (go modules and build
+//	                cache, pnpm store, npm cache, cargo registry), shared by
+//	                every task and worktree so a fresh checkout starts warm.
+//	/cache        — HOME/GOTMPDIR: per-task scratch.
 func writableCacheEnv() []string {
 	return []string{
 		"HOME=/cache",
@@ -284,9 +291,12 @@ func writableCacheEnv() []string {
 		"SKLP_TOOLS_CACHE=/cache/sklp-tools",
 		"GOPATH=/cache-shared/go",
 		"GOMODCACHE=/cache-shared/go/pkg/mod",
-		"GOCACHE=/cache/.cache/go-build",
+		"GOCACHE=/cache-shared/go-build",
 		"GOTMPDIR=/cache/go-tmp",
-		"npm_config_cache=/cache/.npm",
+		"npm_config_cache=/cache-shared/npm",
+		"npm_config_store_dir=/cache-shared/pnpm-store",
+		"pnpm_config_store_dir=/cache-shared/pnpm-store",
+		"CARGO_HOME=/cache-shared/cargo",
 		"PNPM_HOME=/cache/.pnpm",
 	}
 }
