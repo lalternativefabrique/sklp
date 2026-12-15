@@ -42,7 +42,7 @@ case "$op" in
       echo "{\"id\": \"$id\", \"status\": \"running\"}"
     fi
     ;;
-  kill|delete) rm -f "$state/$id" ;;
+  kill|delete) rm -rf "$state/$id" ;;
 esac
 exit 0
 `
@@ -68,7 +68,7 @@ func TestListDeployContainers_FiltersPrefix(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"sklp-deploy-api-0", "sklp-deploy-db-0", "ci-leader-xyz"} {
-		if err := os.WriteFile(filepath.Join(state, id), nil, 0o600); err != nil {
+		if err := writeRuncContainer(t, state, id); err != nil {
 			t.Fatal(err)
 		}
 	}

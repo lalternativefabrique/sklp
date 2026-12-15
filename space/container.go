@@ -130,8 +130,11 @@ func containerPIDs(runcBin, runcRoot, id string) []int {
 
 // listContainers returns the ids of every container currently in the runc
 // state root. Best-effort: a missing/empty state (no runs yet) yields an empty
-// list, not an error. `runc list -q` prints one id per line.
+// list, not an error.
 func listContainers(runcBin, runcRoot string) []string {
+	if ids, ok := listRuncStates(runcRoot); ok {
+		return ids
+	}
 	out, err := runcCommand(runcBin, runcRoot, "list", "-q").Output()
 	if err != nil {
 		return nil
@@ -146,37 +149,23 @@ func listContainers(runcBin, runcRoot string) []string {
 }
 
 // containerStatus returns the runc status of a single container ("running",
-// "stopped", "created", "paused", …) by parsing `runc state <id>`. Best-effort:
-// a missing/unreadable state yields "" (the caller renders it as unknown). Only
-// the "status" field is needed, so we scan for it instead of decoding the whole
-// JSON document (no struct/coupling to runc's state schema).
+// "stopped", "created", "paused"). Best-effort: a missing/unreadable state
+// yields "" (the caller renders it as unknown).
 func containerStatus(runcBin, runcRoot, id string) string {
+	if st, ok := readRuncState(runcRoot, id); ok {
+		return st.status()
+	}
 	out, err := runcCommand(runcBin, runcRoot, "state", id).Output()
 	if err != nil {
 		return ""
 	}
-	// The state JSON has a top-level `"status": "<state>"`; extract its value.
-	const key = `"status"`
-	i := strings.Index(string(out), key)
-	if i < 0 {
+	var st struct {
+		Status string `json:"status"`
+	}
+	if json.Unmarshal(out, &st) != nil {
 		return ""
 	}
-	rest := string(out)[i+len(key):]
-	j := strings.Index(rest, ":")
-	if j < 0 {
-		return ""
-	}
-	rest = rest[j+1:]
-	a := strings.Index(rest, `"`)
-	if a < 0 {
-		return ""
-	}
-	rest = rest[a+1:]
-	b := strings.Index(rest, `"`)
-	if b < 0 {
-		return ""
-	}
-	return rest[:b]
+	return st.Status
 }
 
 // reapAllContainers kills and force-deletes EVERY container in the runc state
@@ -197,6 +186,12 @@ func reapAllContainers(runcBin, runcRoot, prefix string) {
 // if it cannot be read. Used to enter the container's user namespace before a
 // `runc exec` (see execCommand).
 func containerInitPID(runcBin, runcRoot, id string) int {
+	if st, ok := readRuncState(runcRoot, id); ok {
+		if st.status() == "stopped" {
+			return 0
+		}
+		return st.pid
+	}
 	out, err := runcCommand(runcBin, runcRoot, "state", id).Output()
 	if err != nil {
 		return 0
@@ -251,6 +246,9 @@ func containerInDistinctUserns(pid int) bool {
 // bundlePath returns a container's bundle dir from `runc state <id>` (the state
 // JSON carries a top-level "bundle"), or "" if unreadable.
 func bundlePath(runcBin, runcRoot, id string) string {
+	if st, ok := readRuncState(runcRoot, id); ok && st.bundle != "" {
+		return st.bundle
+	}
 	out, err := runcCommand(runcBin, runcRoot, "state", id).Output()
 	if err != nil {
 		return ""

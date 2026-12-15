@@ -144,7 +144,7 @@ case "$op" in
     [ -d "$state" ] && ls -1 "$state" 2>/dev/null
     ;;
   delete|kill)
-    rm -f "$state/$id"
+    rm -rf "$state/$id"
     ;;
 esac
 exit 0
@@ -163,7 +163,7 @@ func TestReapAllContainers_RemovesEveryContainer(t *testing.T) {
 	state := t.TempDir()
 	// Two leaked deploy containers + one unrelated container.
 	for _, id := range []string{"sklp-deploy-db-0", "sklp-deploy-hello-0", "ci-leader-xyz"} {
-		if err := os.WriteFile(filepath.Join(state, id), nil, 0o600); err != nil {
+		if err := writeRuncContainer(t, state, id); err != nil {
 			t.Fatal(err)
 		}
 	}

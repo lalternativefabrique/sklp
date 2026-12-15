@@ -39,7 +39,7 @@ func seedSpace(t *testing.T, root, name string, containers []string, volumes []s
 		t.Fatal(err)
 	}
 	for _, id := range containers {
-		if err := os.WriteFile(filepath.Join(state, id), nil, 0o600); err != nil {
+		if err := writeRuncContainer(t, state, id); err != nil {
 			t.Fatal(err)
 		}
 	}

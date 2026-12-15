@@ -25,7 +25,7 @@ func TestFirstRunningContainerID(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"sklp-deploy-demo-nats-0", "sklp-deploy-demo-web-0"} {
-		if err := os.WriteFile(filepath.Join(state, id), nil, 0o600); err != nil {
+		if err := writeRuncContainer(t, state, id); err != nil {
 			t.Fatal(err)
 		}
 	}
