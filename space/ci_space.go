@@ -152,6 +152,7 @@ func runViaSpace(ctx context.Context, cfg Config) (string, error) {
 				{Source: sharedCacheDir, Destination: "/cache-shared"},
 				{Source: taskCacheDir, Destination: "/cache"},
 			}
+			ds.DevMounts = append(ds.DevMounts, sklpBinaryMount()...)
 		}
 		if _, err := space.Start(ctx, ds); err != nil {
 			return "", fmt.Errorf("spawner(embedded): service %q: %w", svc.Name, err)
@@ -203,6 +204,7 @@ func runViaSpace(ctx context.Context, cfg Config) (string, error) {
 			{Source: hostLogDir, Destination: containerLogDir},
 		},
 	}
+	runner.DevMounts = append(runner.DevMounts, sklpBinaryMount()...)
 	// When /workspace is a linked git worktree, its `.git` file points at the
 	// main repo's .git/worktrees/<name>/ by absolute host path — outside
 	// /workspace, so the bind above does not bring it in and every `git` step

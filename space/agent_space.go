@@ -99,6 +99,7 @@ func RunAgentSpace(ctx context.Context, cfg AgentConfig) error {
 		}
 		mounts = append(mounts, DevMount{Source: os.DevNull, Destination: filepath.Join(AgentWorkspace, rel), ReadOnly: true})
 	}
+	mounts = append(mounts, sklpBinaryMount()...)
 	mounts = append(mounts, cfg.Mounts...)
 
 	// The recipe's env (PATH to the toolchain) and the cache redirects, and

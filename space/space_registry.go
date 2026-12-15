@@ -169,6 +169,9 @@ func (r *runcRegistry) Up(ctx context.Context, name string, spec spaceapi.UpSpec
 		// Park the init on sklp pause; real work attaches via runc exec.
 		PauseInit: true,
 	}
+	if spec.Image == "" {
+		ds.DevMounts = sklpBinaryMount()
+	}
 	if _, err := space.Start(ctx, ds); err != nil {
 		space.Close()
 		return fmt.Errorf("start space %q: %w", name, err)

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"github.com/lalternativefabrique/sklp/space/host"
 	"os"
+	"path/filepath"
 	"runtime"
 
 	"github.com/lalternativefabrique/sklp/internal/toolchain"
@@ -69,11 +70,11 @@ func buildSpaceRootfs(ctx context.Context, space *Space, repoPath, file string, 
 	if sktPath, serr := toolchain.EnsureSkt(); serr == nil {
 		bake = append(bake, runnerbuild.BakeFile{Src: sktPath, Dest: runnerimage.SktBinPath(), Mode: 0o755})
 	}
-	// Bake the CURRENT sklp (this very binary) at /usr/local/bin/sklp so the
-	// runner exec'd inside the rootfs is the same version that built it — the
-	// whole point of building on the fly instead of pulling a stale image.
-	if self, serr := os.Executable(); serr == nil {
-		bake = append(bake, runnerbuild.BakeFile{Src: self, Dest: "/usr/local/bin/sklp", Mode: 0o755})
+	// Only a fixed placeholder is baked at /usr/local/bin/sklp: the running sklp
+	// is bind-mounted over it at start (sklpBinaryMount). Baking the binary itself
+	// put its digest in the rootfs key, so every sklp upgrade rebuilt every runner.
+	if stub, serr := sklpPlaceholder(space.CacheRoot()); serr == nil {
+		bake = append(bake, runnerbuild.BakeFile{Src: stub, Dest: sklpGuestPath, Mode: 0o755})
 	}
 
 	res, err := runnerbuild.Build(ctx, space.CacheRoot(), baseRootfs, r, bake, runnerbuild.UnshareStepRunner{
@@ -96,4 +97,28 @@ func bakedEnvSliceRT(res runnerbuild.Result) []string {
 		out = append(out, k+"="+res.Env[k])
 	}
 	return out
+}
+
+const sklpGuestPath = "/usr/local/bin/sklp"
+
+const sklpPlaceholderScript = "#!/bin/sh\necho 'sklp: binary not mounted into this rootfs' >&2\nexit 127\n"
+
+func sklpPlaceholder(cacheRoot string) (string, error) {
+	path := filepath.Join(cacheRoot, "runner-sklp-placeholder")
+	if b, err := os.ReadFile(path); err == nil && string(b) == sklpPlaceholderScript {
+		return path, nil
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, []byte(sklpPlaceholderScript), 0o755); err != nil {
+		return "", err
+	}
+	return path, os.Rename(tmp, path)
+}
+
+func sklpBinaryMount() []DevMount {
+	self, err := os.Executable()
+	if err != nil {
+		return nil
+	}
+	return []DevMount{{Source: self, Destination: sklpGuestPath, ReadOnly: true}}
 }
