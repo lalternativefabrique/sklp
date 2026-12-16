@@ -183,3 +183,24 @@ func TestRestoreHistoryKeepsTheNewestRuns(t *testing.T) {
 		t.Fatalf("newest first expected, got %s", newest.FinishedAt)
 	}
 }
+
+func TestRestoreControllerDeletesTheRestoreSpaceOnceTheDrillIsOff(t *testing.T) {
+	h := newHarness(t)
+	h.reg.Register("shop-production-restore", &fakeRestoreSup{desired: map[string]spacemanager.Service{}}, func() {})
+	var deleted []string
+	h.c.delete = func(space string) bool {
+		deleted = append(deleted, space)
+		return true
+	}
+	for i := range h.prod {
+		h.prod[i].RestoreDrill = spacemanager.DrillOff
+	}
+	h.c.tick(context.Background())
+	h.c.tick(context.Background())
+	if len(deleted) != 1 || deleted[0] != "shop-production-restore" {
+		t.Fatalf("deleted = %v: the restore space must be deleted once, with its scratch", deleted)
+	}
+	if len(h.added) != 0 {
+		t.Fatalf("a drill was brought up despite drill: off: %+v", h.added)
+	}
+}

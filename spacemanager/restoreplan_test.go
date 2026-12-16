@@ -150,3 +150,39 @@ func TestPlanRestoresWithoutSkalpaiCredentialsStaysLocal(t *testing.T) {
 		}
 	}
 }
+
+func TestPlanRestoresHonoursTheDeclaredDrill(t *testing.T) {
+	prod := acmeProduction()
+	prod[0].RestoreDrill = "30 2 * * 0"
+	jobs, _ := PlanRestores("acme-production", prod, "/sklet")
+	if len(jobs) != 1 || jobs[0].Schedule != "30 2 * * 0" {
+		t.Fatalf("jobs = %+v: the declared cron must replace the default slot", jobs)
+	}
+	prod[0].RestoreDrill = DrillOff
+	if jobs, targets := PlanRestores("acme-production", prod, "/sklet"); len(jobs) != 0 || len(targets) != 0 {
+		t.Fatalf("drill: off must plan nothing, got %+v", jobs)
+	}
+	if stores := DataStores(prod); stores[0].Protection != ProtectionBacked {
+		t.Fatalf("drill: off must not change the backup status: %+v", stores[0])
+	}
+}
+
+func TestBackupDrillParses(t *testing.T) {
+	for _, b := range []*BackupSpec{
+		{Drill: DrillOff},
+		{Drill: "0 5 * * 0"},
+		{Command: []string{"pg_dump"}, Schedule: "0 3 * * *", Drill: DrillOff},
+	} {
+		if err := validateBackup("service", "postgres", b); err != nil {
+			t.Errorf("%+v: %v", b, err)
+		}
+	}
+	for _, b := range []*BackupSpec{
+		{Drill: "weekly"},
+		{Command: []string{"pg_dump"}, Drill: DrillOff},
+	} {
+		if err := validateBackup("service", "postgres", b); err == nil {
+			t.Errorf("%+v must be refused", b)
+		}
+	}
+}

@@ -334,12 +334,14 @@ type ServiceSpec struct {
 	Expose string `yaml:"expose,omitempty"`
 }
 
-// BackupSpec is the YAML `backup:` block. When present, BOTH fields are required
+// BackupSpec is the YAML `backup:` block. Command and schedule go together
 // (validated at parse): the command runs inside a live instance, the schedule
-// (5-field cron) is when the supervisor fires it. Off-site/restore are external.
+// (5-field cron) is when the supervisor fires it. Drill sets the node's restore
+// drill of this store: "off", or a 5-field cron; it may stand alone.
 type BackupSpec struct {
 	Command  []string `yaml:"command"`
 	Schedule string   `yaml:"schedule"`
+	Drill    string   `yaml:"drill"`
 }
 
 // ReadySpec is the YAML readiness probe. Exactly one of http/tcp/log/file is
@@ -916,9 +918,12 @@ func (s ServiceSpec) toRunnable(name string, oneshot bool) Service {
 		svc.Replicas = *s.Replicas
 	}
 	if s.Backup != nil {
-		svc.Backup = &ServiceBackup{
-			Command:  append([]string(nil), s.Backup.Command...),
-			Schedule: s.Backup.Schedule,
+		svc.RestoreDrill = s.Backup.Drill
+		if len(s.Backup.Command) > 0 {
+			svc.Backup = &ServiceBackup{
+				Command:  append([]string(nil), s.Backup.Command...),
+				Schedule: s.Backup.Schedule,
+			}
 		}
 	}
 	if res, err := s.Resources.parse(); err == nil && res != nil {
@@ -1094,6 +1099,14 @@ func validateVolumes(kind, name string, volumes []string) error {
 
 func validateBackup(kind, name string, b *BackupSpec) error {
 	if b == nil {
+		return nil
+	}
+	if b.Drill != "" && b.Drill != DrillOff {
+		if _, err := ParseCron(b.Drill); err != nil {
+			return fmt.Errorf("%s %q: backup drill must be %q or a 5-field cron: %w", kind, name, DrillOff, err)
+		}
+	}
+	if len(b.Command) == 0 && b.Schedule == "" && b.Drill != "" {
 		return nil
 	}
 	if len(b.Command) == 0 {
