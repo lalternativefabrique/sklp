@@ -15,6 +15,7 @@ import (
 
 	"github.com/lalternativefabrique/sklp/internal/xdg"
 	"github.com/lalternativefabrique/sklp/restore/drill"
+	"github.com/lalternativefabrique/sklp/space"
 	"github.com/lalternativefabrique/sklp/spacemanager"
 	"github.com/lalternativefabrique/sklp/spacemanager/control"
 	"github.com/lalternativefabrique/sklp/spacemanager/controller"
@@ -171,6 +172,8 @@ type restoreController struct {
 	load      func(space string) ([]spacemanager.Service, spacemanager.SpaceMeta, error)
 	addSpace  func(ctx context.Context, opts controller.SpaceOptions) error
 	delete    func(space string) bool
+	leftover  func(space string) bool
+	purge     func(space string) error
 	options   func(space string) (controller.SpaceOptions, error)
 	skletPath string
 	history   *restoreHistory
@@ -276,6 +279,7 @@ func drillTurnedOff(services []spacemanager.Service) bool {
 // (`drill: off`), with its scratch volumes: they hold a full copy of the data.
 func (c *restoreController) retire(space string) {
 	if _, ok := c.reg.Supervisor(space); !ok {
+		c.purgeLeftover(space)
 		return
 	}
 	c.mu.Lock()
@@ -294,6 +298,19 @@ func (c *restoreController) retire(space string) {
 		delete(c.pending, space)
 		c.mu.Unlock()
 	}()
+}
+
+// purgeLeftover removes what a restore space left on disk when nothing runs it
+// any more, such as the restored copy of a drill that failed before a restart.
+func (c *restoreController) purgeLeftover(space string) {
+	if c.leftover == nil || !c.leftover(space) {
+		return
+	}
+	if err := c.purge(space); err != nil {
+		c.logf("sklet agent: restore space %s: could not remove its leftover data: %v\n", space, err)
+		return
+	}
+	c.logf("sklet agent: restore space %s: removed its leftover data, its production no longer asks for a drill\n", space)
 }
 
 func (c *restoreController) collect(space string) {
@@ -334,6 +351,8 @@ func startRestoreController(ctx context.Context, reg *control.Registry, sc *cont
 		load:     control.LoadManifest,
 		addSpace: sc.AddSpace,
 		delete:   reg.Delete,
+		leftover: space.HasSpaceLeftovers,
+		purge:    func(name string) error { return space.PurgeSpaceCache(name, false) },
 		options: func(space string) (controller.SpaceOptions, error) {
 			return agentSpaceOptions(space, gatewayMode, reg, shippers)
 		},

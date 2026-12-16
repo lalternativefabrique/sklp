@@ -92,17 +92,16 @@ func PurgeSpaceCache(space string, keepVolumes bool) error {
 	}
 	scope := newScope(space, root)
 	dir := scope.spaceDir()
-	if _, err := os.Stat(dir); err != nil {
-		return nil // nothing to purge
-	}
 	if !keepVolumes {
-		if err := subidRemoveAll(dir); err != nil {
-			return err
-		}
-		if dataSpaceDir := filepath.Dir(scope.volumesRoot()); !scope.standalone() && dataSpaceDir != dir {
-			return subidRemoveAll(dataSpaceDir)
+		for _, d := range scope.leftoverDirs() {
+			if err := subidRemoveAll(d); err != nil {
+				return err
+			}
 		}
 		return nil
+	}
+	if _, err := os.Stat(dir); err != nil {
+		return nil // nothing to purge
 	}
 	volumes := filepath.Base(scope.volumesRoot())
 	entries, err := os.ReadDir(dir)
@@ -369,4 +368,28 @@ func (s *Space) releaseOverlayHolder(cnet *spaceNet, name string) {
 		_ = syscall.Kill(pid, syscall.SIGKILL)
 	}
 	waitProcessGone(pid, 2*time.Second)
+}
+
+// HasSpaceLeftovers reports whether a space still holds a cache or a data
+// directory on disk, whether or not anything runs it.
+func HasSpaceLeftovers(space string) bool {
+	root, err := cacheRoot()
+	if err != nil {
+		return false
+	}
+	return len(newScope(space, root).leftoverDirs()) > 0
+}
+
+func (s spaceScope) leftoverDirs() []string {
+	var dirs []string
+	dir := s.spaceDir()
+	if _, err := os.Stat(dir); err == nil {
+		dirs = append(dirs, dir)
+	}
+	if data := filepath.Dir(s.volumesRoot()); !s.standalone() && data != dir {
+		if _, err := os.Stat(data); err == nil {
+			dirs = append(dirs, data)
+		}
+	}
+	return dirs
 }
