@@ -11,12 +11,16 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/lalternativefabrique/sklp/internal/usage"
 )
 
 const (
 	usageFn     = ".usage"
 	lockFn      = ".lock"
 	buildLockFn = ".build.lock"
+	// UsersFile lists the repositories that used a runner entry.
+	UsersFile = ".users"
 )
 
 // Usage records when a runner rootfs was last handed to a run. The build hash
@@ -54,6 +58,7 @@ func MarkUsed(cacheRoot, hash, recipe string, now time.Time) {
 		size = prev.Size
 	}
 	writeUsage(dir, Usage{Hash: hash, LastUsed: now, Size: size, Recipe: recipe})
+	usage.Record(filepath.Join(dir, UsersFile))
 }
 
 // MarkBuilt stamps a freshly built rootfs, measuring it once. Separate from
@@ -61,6 +66,7 @@ func MarkUsed(cacheRoot, hash, recipe string, now time.Time) {
 func MarkBuilt(cacheRoot, hash, recipe string, now time.Time) {
 	dir := filepath.Dir(layoutFor(cacheRoot, hash).rootfs)
 	writeUsage(dir, Usage{Hash: hash, LastUsed: now, Size: treeBytes(dir), Recipe: recipe})
+	usage.Record(filepath.Join(dir, UsersFile))
 }
 
 func writeUsage(dir string, u Usage) {
