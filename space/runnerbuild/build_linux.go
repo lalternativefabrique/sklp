@@ -139,7 +139,7 @@ type Result struct {
 	Hash     string            // cache key of this rootfs under <cacheRoot>/runner/
 	// Unlock releases the collector pin Build took on the rootfs. Never nil.
 	// Callers that mount Rootfs must defer it until the last container using it
-	// is gone, or `sklp cache gc` may reclaim the tree from under a live run.
+	// is gone, or `sklp clean light` may reclaim the tree from under a live run.
 	Unlock func()
 }
 

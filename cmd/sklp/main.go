@@ -85,12 +85,12 @@ Verbs:
   issue       Manage project issues from the terminal (list, new, show, edit,
               status, promote, gh-link / gh-close / gh-reopen / gh-unlink)
   flag        Manage a project's feature flags (list, enable, disable)
-  cache       Inspect the repo cache state / collect the CI tool cache
-              ('cache status', 'cache gc')
-  clean       Free disk space by system: dev, ci, runners, publish, images,
-              spaces, all. Bare 'sklp clean' sizes each scope and says what
-              removing it slows down. '--dry-run'
-              previews without deleting.
+  cache       Inspect the repo cache state ('cache status')
+  clean       Free disk space. 'sklp clean light' drops only what nothing
+              uses (low impact, safe while dev, CI and publish run). By
+              system: dev, ci, runners, publish, images, spaces, all. Bare
+              'sklp clean' sizes each scope and says what removing it slows
+              down. '--dry-run' previews without deleting.
   runner      Build the project runner image from .sklp/space.yaml
   version     Print the sklp binary version (use -short for the bare tag)
   completion  Emit shell completion script (bash|zsh|fish)

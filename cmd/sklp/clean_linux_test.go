@@ -122,3 +122,13 @@ func TestSpaceLivenessMatchesPurgeCriterion(t *testing.T) {
 		})
 	}
 }
+
+func TestCleanLightIsItsOwnScope(t *testing.T) {
+	o, err := parseCleanScopes([]string{"light"})
+	if err != nil || !o.light || !o.none() {
+		t.Fatalf("light = %+v (%v): it must select the low-impact pass and no wiping scope", o, err)
+	}
+	if o, _ := parseCleanScopes([]string{"all"}); o.light {
+		t.Fatal("all wipes systems; it must not be confused with light")
+	}
+}
