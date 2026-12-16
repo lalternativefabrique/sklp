@@ -170,6 +170,7 @@ type restoreController struct {
 	reg       *control.Registry
 	load      func(space string) ([]spacemanager.Service, spacemanager.SpaceMeta, error)
 	addSpace  func(ctx context.Context, opts controller.SpaceOptions) error
+	delete    func(space string) bool
 	options   func(space string) (controller.SpaceOptions, error)
 	skletPath string
 	history   *restoreHistory
@@ -206,6 +207,9 @@ func (c *restoreController) tick(ctx context.Context) {
 		}
 		jobs, _ := spacemanager.PlanRestores(name, services, c.skletPath)
 		if len(jobs) == 0 {
+			if drillTurnedOff(services) {
+				c.retire(spacemanager.RestoreSpaceName(name))
+			}
 			continue
 		}
 		c.converge(ctx, spacemanager.RestoreSpaceName(name), jobs, meta)
@@ -257,6 +261,41 @@ func (c *restoreController) converge(ctx context.Context, space string, jobs []s
 	}
 }
 
+// drillTurnedOff says the manifest itself asks for no drill. Only that retires
+// a restore space: a store missing from one manifest read is left alone.
+func drillTurnedOff(services []spacemanager.Service) bool {
+	for _, s := range services {
+		if s.RestoreDrill == spacemanager.DrillOff {
+			return true
+		}
+	}
+	return false
+}
+
+// retire deletes a restore space whose production no longer asks for a drill
+// (`drill: off`), with its scratch volumes: they hold a full copy of the data.
+func (c *restoreController) retire(space string) {
+	if _, ok := c.reg.Supervisor(space); !ok {
+		return
+	}
+	c.mu.Lock()
+	if c.pending[space] {
+		c.mu.Unlock()
+		return
+	}
+	c.pending[space] = true
+	c.mu.Unlock()
+	if c.delete(space) {
+		c.logf("sklet agent: restore space %s deleted: its production no longer asks for a drill\n", space)
+	}
+	go func() {
+		time.Sleep(5 * time.Minute)
+		c.mu.Lock()
+		delete(c.pending, space)
+		c.mu.Unlock()
+	}()
+}
+
 func (c *restoreController) collect(space string) {
 	sup, ok := c.reg.Supervisor(space)
 	if !ok {
@@ -294,6 +333,7 @@ func startRestoreController(ctx context.Context, reg *control.Registry, sc *cont
 		reg:      reg,
 		load:     control.LoadManifest,
 		addSpace: sc.AddSpace,
+		delete:   reg.Delete,
 		options: func(space string) (controller.SpaceOptions, error) {
 			return agentSpaceOptions(space, gatewayMode, reg, shippers)
 		},

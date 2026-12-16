@@ -19,6 +19,9 @@ type RestoreTarget struct {
 	Job     string     `json:"job"`
 }
 
+// DrillOff, as a backup block's drill, stops the restore drill of that store.
+const DrillOff = "off"
+
 func RestoreSpaceName(space string) string { return space + "-restore" }
 
 func restoreJobName(service string) string { return "drill-" + service }
@@ -35,7 +38,7 @@ func PlanRestores(space string, services []Service, skletPath string) ([]Service
 	}
 	reporting := skalpaiReporting(services)
 	for _, store := range DataStores(services) {
-		if store.Protection != ProtectionBacked {
+		if store.Protection != ProtectionBacked || byName[store.Service].RestoreDrill == DrillOff {
 			continue
 		}
 		if store.Engine == EngineNATS {
@@ -56,7 +59,7 @@ func PlanRestores(space string, services []Service, skletPath string) ([]Service
 			Image:    db.Image,
 			Command:  []string{RestoreSkletPath, "drill"},
 			Oneshot:  true,
-			Schedule: restoreSchedule(space, db.Name),
+			Schedule: drillSchedule(space, db),
 			Volumes:  []string{restoreJobName(db.Name) + "-scratch:/scratch", skletPath + ":" + RestoreSkletPath + ":ro"},
 			Env: append(append(passThrough(env), []string{
 				"DRILL_ENGINE=postgres",
@@ -121,7 +124,7 @@ func natsDrill(space string, svc Service, skletPath string) (Service, bool) {
 		Image:    svc.Image,
 		Command:  []string{RestoreSkletPath, "drill"},
 		Oneshot:  true,
-		Schedule: restoreSchedule(space, svc.Name),
+		Schedule: drillSchedule(space, svc),
 		Volumes:  []string{restoreJobName(svc.Name) + "-scratch:/scratch", skletPath + ":" + RestoreSkletPath + ":ro"},
 		Env: []string{
 			"DRILL_ENGINE=nats",
@@ -150,6 +153,13 @@ func passThrough(env map[string]string) []string {
 		out = append(out, k+"="+env[k])
 	}
 	return out
+}
+
+func drillSchedule(space string, svc Service) string {
+	if svc.RestoreDrill != "" {
+		return svc.RestoreDrill
+	}
+	return restoreSchedule(space, svc.Name)
 }
 
 // restoreSchedule spreads the node's drills over 04:00–05:59, after the 03:00

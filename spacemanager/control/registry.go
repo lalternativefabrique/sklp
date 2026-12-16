@@ -58,6 +58,18 @@ func (r *Registry) RegisterWithDelete(space string, sup Supervisor, shutdown, pu
 	}
 }
 
+// Delete tears space down with its named volumes, in the background, as
+// POST /v1/down with purge and volumes does. False when space is not
+// registered or was registered without a delete teardown.
+func (r *Registry) Delete(space string) bool {
+	h, ok := r.get(space)
+	if !ok || h.deleteShutdown == nil {
+		return false
+	}
+	go h.deleteShutdown()
+	return true
+}
+
 // Unregister drops space from the registry. Called when a space's supervisor
 // tears down, so requests for it 404 instead of reaching a dead Supervisor.
 func (r *Registry) Unregister(space string) {

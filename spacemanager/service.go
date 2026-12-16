@@ -142,6 +142,11 @@ type Service struct {
 	// recurring work gets a fresh filesystem and its own image. Carried, not part
 	// of the runnable diff.
 	Schedule string
+
+	// RestoreDrill is the backup block's `drill:`: "off" stops the node's
+	// restore drill of this store, a 5-field cron sets when it runs, empty
+	// keeps the default daily slot. Carried, not part of the runnable diff.
+	RestoreDrill string
 }
 
 // ServiceBackup is a resolved backup directive on a Service: the command to run

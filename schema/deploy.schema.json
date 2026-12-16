@@ -48,6 +48,9 @@
           },
           "type": "array"
         },
+        "drill": {
+          "type": "string"
+        },
         "schedule": {
           "type": "string"
         }
