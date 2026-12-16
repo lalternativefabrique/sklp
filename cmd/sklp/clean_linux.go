@@ -104,18 +104,28 @@ func printCleanScopes(out io.Writer) {
 	}
 	imageBuild := plan.NativeImageCacheRoot()
 	stepCache := imagebuild.StepCacheDir(imageBuild)
-	buildSize := space.DirsSize(devstack.BuildCacheDir(), stepCache)
-	imageSize := space.DirsSize(images...) + space.DirsSize(imageBuild) - space.DirsSize(stepCache)
-	rows := []struct{ scope, size, what string }{
-		{"runners", humanBytes(space.DirsSize(runners...)), "dead CI runners + orphaned processes"},
-		{"ci", humanBytes(space.DirsSize(ci...)), "CI tool caches (next CIs run cold)"},
-		{"build", humanBytes(buildSize), "dev build + image-build steps"},
-		{"images", humanBytes(imageSize), "OCI images (re-pulled next run)"},
-		{"spaces", fmt.Sprintf("%d idle", len(idleSpaceNames())), "idle spaces AND their volumes (data)"},
+	rows := []struct {
+		scope, what string
+		size        func() string
+	}{
+		{"runners", "dead CI runners + orphaned processes", func() string { return humanBytes(space.DirsSize(runners...)) }},
+		{"ci", "CI tool caches (next CIs run cold)", func() string { return humanBytes(space.DirsSize(ci...)) }},
+		{"build", "dev build + image-build steps", func() string {
+			return humanBytes(space.DirsSize(devstack.BuildCacheDir(), stepCache))
+		}},
+		{"images", "OCI images (re-pulled next run)", func() string {
+			return humanBytes(space.DirsSize(images...) + space.DirsSize(imageBuild) - space.DirsSize(stepCache))
+		}},
+		{"spaces", "idle spaces AND their volumes (data)", func() string { return fmt.Sprintf("%d idle", len(idleSpaceNames())) }},
 	}
-	fmt.Fprintln(out, "sklp clean — nothing deleted. Name what to remove:")
-	for _, r := range rows {
-		fmt.Fprintf(out, "  sklp clean %-8s %12s  %s\n", r.scope, r.size, r.what)
+	fmt.Fprintln(out, "sklp clean — nothing deleted. Name what to remove (sizing…):")
+	sizes := make([]chan string, len(rows))
+	for i, r := range rows {
+		sizes[i] = make(chan string, 1)
+		go func(c chan<- string, f func() string) { c <- f() }(sizes[i], r.size)
+	}
+	for i, r := range rows {
+		fmt.Fprintf(out, "  sklp clean %-8s %12s  %s\n", r.scope, <-sizes[i], r.what)
 	}
 	fmt.Fprintln(out, "  sklp clean all      runners + ci + build + images, never spaces")
 	fmt.Fprintln(out, "Sizes skip unreadable subuid-owned dirs and can undercount. Add --dry-run to preview a scope.")
