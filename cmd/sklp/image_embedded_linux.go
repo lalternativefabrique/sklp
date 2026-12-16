@@ -36,8 +36,10 @@ func imageCommand() cli.Command {
 	return cli.Command{
 		Name:    "image",
 		Aliases: []string{"img"},
-		Short:   "Build + push an OCI image daemonless (sklp image push)",
+		Short:   "List, remove, build and push OCI images (sklp image list|rm|push)",
 		Sub: []cli.Command{
+			imageListCommand(),
+			imageRmCommand(),
 			{
 				Name:  "push",
 				Short: "Build a Dockerfile and push it to a registry",

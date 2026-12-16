@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lalternativefabrique/sklp/internal/usage"
+
 	"golang.org/x/sys/unix"
 )
 
@@ -159,6 +161,9 @@ func removeImageGeneration(root, digest string, refs []string) error {
 	if err := os.Remove(filepath.Join(root, "configs", digest+".json")); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("remove config %s: %w", digest, err)
 	}
+	for _, side := range []string{digest + ".lock", digest + ".users"} {
+		_ = os.Remove(filepath.Join(root, "rootfs", side))
+	}
 	for _, ref := range refs {
 		if err := os.Remove(filepath.Join(root, refCacheDir, ref)); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("remove ref %s: %w", ref, err)
@@ -173,6 +178,11 @@ func removeImageGeneration(root, digest string, refs []string) error {
 func markRootfsUsed(cacheRoot, digest string) {
 	now := time.Now()
 	_ = os.Chtimes(filepath.Join(cacheRoot, "rootfs", digest+".lock"), now, now)
+	usage.Record(imageUsersFile(filepath.Join(cacheRoot, "rootfs"), digest))
+}
+
+func imageUsersFile(rootfsDir, digest string) string {
+	return filepath.Join(rootfsDir, digest+".users")
 }
 
 func rootfsLastUsed(rootfsDir, digest string) time.Time {

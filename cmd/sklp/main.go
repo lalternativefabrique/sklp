@@ -23,6 +23,8 @@ import (
 	"strings"
 	"syscall"
 
+	imageusage "github.com/lalternativefabrique/sklp/internal/usage"
+
 	"github.com/lalternativefabrique/sklp/internal/cli"
 	"github.com/lalternativefabrique/sklp/internal/layout"
 	"github.com/lalternativefabrique/sklp/internal/limarelay"
@@ -146,6 +148,9 @@ func main() {
 	maybeRunSpaceNetWorker()
 
 	warnMissingHelpers(os.Stderr)
+	if wd, err := os.Getwd(); err == nil {
+		imageusage.SetOwnerFromDir(wd)
+	}
 
 	if len(os.Args) < 2 {
 		fmt.Fprint(os.Stderr, usage)
