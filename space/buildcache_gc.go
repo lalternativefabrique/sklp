@@ -58,6 +58,33 @@ func HoldBuildCache(root string) (release func(), err error) {
 	return func() { _ = f.Close() }, nil
 }
 
+// WipeBuildCache empties root unless a build holds it, in which case it
+// reports busy and removes nothing. The lock file itself stays, so a build
+// starting meanwhile still waits on the same lock.
+func WipeBuildCache(root string, removeAll func(string) error) (busy bool, err error) {
+	lock, err := lockBuildCache(root, unix.LOCK_EX|unix.LOCK_NB)
+	if errors.Is(err, unix.EWOULDBLOCK) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer lock.Close()
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return false, err
+	}
+	for _, e := range entries {
+		if e.Name() == buildCacheUseLock {
+			continue
+		}
+		if err := removeAll(filepath.Join(root, e.Name())); err != nil {
+			return false, err
+		}
+	}
+	return false, nil
+}
+
 func lockBuildCache(root string, how int) (*os.File, error) {
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return nil, err

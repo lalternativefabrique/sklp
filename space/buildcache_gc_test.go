@@ -143,3 +143,31 @@ func TestCollectBuildCache_SizeAloneRemovesNothing(t *testing.T) {
 		t.Fatalf("removed on size alone: %v", res.Removed)
 	}
 }
+
+func TestWipeBuildCacheLeavesARunningBuildAlone(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "stepcache"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	release, err := HoldBuildCache(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	busy, err := WipeBuildCache(root, os.RemoveAll)
+	if err != nil || !busy {
+		t.Fatalf("busy = %v err = %v, want busy while a build holds the cache", busy, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "stepcache")); err != nil {
+		t.Fatalf("a running build lost its cache: %v", err)
+	}
+	release()
+	if busy, err = WipeBuildCache(root, os.RemoveAll); err != nil || busy {
+		t.Fatalf("busy = %v err = %v once the build is done", busy, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "stepcache")); !os.IsNotExist(err) {
+		t.Fatalf("stepcache survived the wipe: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, buildCacheUseLock)); err != nil {
+		t.Fatalf("the lock file must stay for builds starting meanwhile: %v", err)
+	}
+}

@@ -220,9 +220,13 @@ func runClean(out io.Writer, in io.Reader, opts cleanOpts) int {
 		}
 	}
 	if opts.publish {
-		if err := spacenet.RemoveAllAsRoot(plan.NativeImageCacheRoot()); err != nil {
+		busy, err := space.WipeBuildCache(plan.NativeImageCacheRoot(), spacenet.RemoveAllAsRoot)
+		switch {
+		case err != nil:
 			fmt.Fprintf(out, "sklp clean: publish cache: %v\n", err)
 			rc = 1
+		case busy:
+			fmt.Fprintln(out, "sklp clean: an image build is running, publish cache left as is")
 		}
 	}
 	res, err := space.Clean(space.CleanOpts{Images: opts.images, Runners: opts.runners, CIToolcache: opts.ci})
