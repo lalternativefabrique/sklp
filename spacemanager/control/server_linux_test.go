@@ -98,6 +98,13 @@ func (f *fakeSupervisor) RejectedSpec(svc spacemanager.Service) (string, bool) {
 	return reason, ok
 }
 
+func (f *fakeSupervisor) SetRestoreDrill(name, drill string) {
+	if svc, ok := f.live[name]; ok {
+		svc.RestoreDrill = drill
+		f.live[name] = svc
+	}
+}
+
 func (f *fakeSupervisor) SetDeclaredImage(name, image string) {
 	svc, ok := f.live[name]
 	if !ok {

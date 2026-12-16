@@ -2047,6 +2047,22 @@ func (a *Agent) SetDeclaredImage(name, image string) {
 	}
 }
 
+// SetRestoreDrill records the backup drill setting of a running service
+// without a rollout.
+func (a *Agent) SetRestoreDrill(name, drill string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	st := a.services[name]
+	if st == nil {
+		return
+	}
+	for _, spec := range []*Service{&st.spec, &st.newSpec, st.pending, st.rejected} {
+		if spec != nil {
+			spec.RestoreDrill = drill
+		}
+	}
+}
+
 // RejectedSpec reports whether desired is the spec whose rollout was just
 // rolled back, which Reconfigure refuses to replay, with the rollback's reason.
 func (a *Agent) RejectedSpec(desired Service) (string, bool) {

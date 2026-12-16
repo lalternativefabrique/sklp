@@ -63,6 +63,9 @@ type Supervisor interface {
 	// SetDeclaredImage records the image Git declares for a running service
 	// without a rollout.
 	SetDeclaredImage(name, image string)
+	// SetRestoreDrill records a service's backup drill setting without a
+	// rollout: it only steers the node's restore controller.
+	SetRestoreDrill(name, drill string)
 
 	// SetRoutes replaces the space's gateway route set, then re-routes every
 	// affected service so a re-apply that adds, changes, or removes routes

@@ -31,6 +31,7 @@ func (downStubSupervisor) DesiredService(string) (spacemanager.Service, bool) {
 }
 func (downStubSupervisor) RejectedSpec(spacemanager.Service) (string, bool) { return "", false }
 func (downStubSupervisor) SetDeclaredImage(string, string)                  {}
+func (downStubSupervisor) SetRestoreDrill(string, string)                   {}
 func (downStubSupervisor) SetRoutes([]spacemanager.ResolvedRoute) bool      { return false }
 func (downStubSupervisor) DesiredServiceNames() []string                    { return nil }
 func (downStubSupervisor) ResolveExecTarget(string) (spacemanager.ExecTarget, bool) {
