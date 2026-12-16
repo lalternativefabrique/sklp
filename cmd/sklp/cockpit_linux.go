@@ -184,7 +184,7 @@ func stopSpace(name string) error {
 }
 
 // purgeSpaces tears down every space with no running container, the same path
-// `sklp clean --deep` takes. The registry decides liveness, so a running
+// `sklp clean spaces` takes. The registry decides liveness, so a running
 // deployment is kept even if the cockpit's last refresh showed it idle.
 func purgeSpaces() ([]string, error) {
 	reg, err := newSpaceRegistry()

@@ -138,9 +138,9 @@ type RunStatusResponse struct {
 	Error  string `json:"error,omitempty"`
 }
 
-// CacheCleanRequest is the POST /v1/cache/clean body. Mirrors the `sklp
-// clean` CLI flags (clean_linux.go's cleanOpts) minus DryRun/Force: this
-// route always applies (no dry-run mode — the UI button confirms before
+// CacheCleanRequest is the POST /v1/cache/clean body. The route always cleans
+// the runners, ci and build scopes; Images and Deep add the images and spaces
+// scopes. It always applies (no dry-run mode — the UI button confirms before
 // calling), and never prompts (there is no TTY to prompt on). The handler
 // also purges the skt toolchain cache (`skt clean --all`) — sklp clean never
 // touches it, yet a poisoned tool marker breaks runs the same way.

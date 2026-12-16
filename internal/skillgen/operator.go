@@ -39,7 +39,7 @@ var OperatorCommands = []string{
 	"sklp dev --validate",
 	"sklp issue new <title> --type bug --body <text>",
 	"sklp cache status",
-	"sklp clean --dry-run",
+	"sklp clean",
 }
 
 func operatorSkill(v Vars) Skill {
@@ -70,7 +70,7 @@ func operatorSkill(v Vars) Skill {
 	b.WriteString("| the local stack | `sklp dev` (`sklp dev --validate` parses only) | contract: `.sklp/<stack>/dev.yaml` |\n")
 	b.WriteString("| why an image did or did not roll | `sklp image-watch ls -project <id>` / `sklp image-watch rolls <name> -project <id>` | core's watches: current tag, last poll, roll history with the failed roll's log; `check <name>` polls now |\n")
 	b.WriteString("| a bug to file | `sklp issue new <title> --type bug --body <text>` | |\n")
-	b.WriteString("| cache size | `sklp cache status` / `sklp clean --dry-run` | see rules |\n\n")
+	b.WriteString("| cache size | `sklp cache status` / `sklp clean` (sizes only) | see rules |\n\n")
 
 	b.WriteString("## Change lifecycle\n\n")
 	b.WriteString("```bash\nsklp flow start <name>     # worktree + branch feat/<name>; never work on main\n# ...edit, test...\nsklp flow end -ci auto     # run the CIs the diff touches here, then push and open the PR (-ci ci,secops, -skip secops)\nsklp ci run                # run this branch's CI here, push nothing\n```\n\n")

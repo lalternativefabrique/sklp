@@ -146,7 +146,7 @@ var KillSpace func(name string) error
 // (runtime.NewRegistry().Stop); nil makes the action a no-op.
 var StopSpace func(name string) error
 
-// PurgeSpaces is the bulk teardown seam (mirrors `sklp clean --deep`, volumes
+// PurgeSpaces is the bulk teardown seam (mirrors `sklp clean spaces`, volumes
 // kept): it tears down every space with no running container and returns their
 // names. Spaces holding a live container are kept by the registry itself, so a
 // running deployment survives a purge. nil makes the action a no-op.

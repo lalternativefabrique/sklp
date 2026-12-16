@@ -97,7 +97,7 @@ func TestCleanCache_WithVolumesKeepsSpaceDirWithState(t *testing.T) {
 }
 
 // TestClean_SpacesScope clears per-space state (spaces/) only — NOT the runner
-// build cache (now under BuildCaches) nor the image cache.
+// runner build cache nor the image cache.
 func TestClean_SpacesScope(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("XDG_CACHE_HOME", root)
@@ -117,7 +117,7 @@ func TestClean_SpacesScope(t *testing.T) {
 		t.Errorf("%s should be removed", spacesDirName)
 	}
 	if _, err := os.Stat(filepath.Join(base, "runner", "deadbeef")); err != nil {
-		t.Error("runner build cache must survive a spaces-only clean (it is BuildCaches now)")
+		t.Error("runner build cache must survive a spaces-only clean")
 	}
 	if res.RemovedImages {
 		t.Error("RemovedImages must stay false when only Spaces is selected")
@@ -127,11 +127,7 @@ func TestClean_SpacesScope(t *testing.T) {
 	}
 }
 
-// TestClean_BuildCachesScope clears the reconstructible build caches
-// (runner/, ci-toolcache/, image-push/) while leaving per-space state and the
-// image cache untouched — the split that lets `sklp clean --images` reclaim the big
-// caches without wiping a live deployment's state.
-func TestClean_BuildCachesScope(t *testing.T) {
+func TestClean_RunnersAndCIToolcacheScopes(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("XDG_CACHE_HOME", root)
 	base := filepath.Join(root, "sklp", "embedded-runtime")
@@ -141,12 +137,18 @@ func TestClean_BuildCachesScope(t *testing.T) {
 	mustMkFile(t, filepath.Join(base, spacesDirName, "dev", "state.json")) // per-space state, must survive
 	mustMkFile(t, filepath.Join(base, "rootfs", "abc", "f"))               // image cache, must survive
 
-	res, err := Clean(CleanOpts{BuildCaches: true})
+	res, err := Clean(CleanOpts{Runners: true})
 	if err != nil {
-		t.Fatalf("Clean build caches: %v", err)
+		t.Fatalf("Clean runners: %v", err)
 	}
-	if !res.RemovedBuildCaches {
-		t.Error("RemovedBuildCaches must be true")
+	if !res.RemovedRunners || res.RemovedCIToolcache {
+		t.Errorf("runners scope: RemovedRunners=%v RemovedCIToolcache=%v", res.RemovedRunners, res.RemovedCIToolcache)
+	}
+	if _, err := os.Stat(filepath.Join(base, "ci-toolcache", "go", "mod")); err != nil {
+		t.Error("the CI tool cache must survive a runners-only clean")
+	}
+	if _, err := Clean(CleanOpts{CIToolcache: true}); err != nil {
+		t.Fatalf("Clean ci-toolcache: %v", err)
 	}
 	for _, sub := range []string{"runner", "ci-toolcache", "image-push"} {
 		if _, err := os.Stat(filepath.Join(base, sub)); !os.IsNotExist(err) {
@@ -154,13 +156,13 @@ func TestClean_BuildCachesScope(t *testing.T) {
 		}
 	}
 	if _, err := os.Stat(filepath.Join(base, spacesDirName, "dev")); err != nil {
-		t.Error("per-space state must survive a build-caches-only clean")
+		t.Error("per-space state must survive a runners or ci-toolcache clean")
 	}
 	if _, err := os.Stat(filepath.Join(base, "rootfs", "abc")); err != nil {
-		t.Error("image cache must survive a build-caches-only clean")
+		t.Error("image cache must survive a runners or ci-toolcache clean")
 	}
 	if res.RemovedSpaces || res.RemovedImages {
-		t.Error("only RemovedBuildCaches should be set")
+		t.Error("only the runner and CI tool cache scopes should be set")
 	}
 }
 
@@ -247,7 +249,7 @@ func TestClean_SpacesOnlyKeepsImages(t *testing.T) {
 	}
 }
 
-func TestClean_BuildCachesRemoveTheLegacyRootfsTree(t *testing.T) {
+func TestClean_RunnersRemoveTheLegacyRootfsTree(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	root, err := cacheRoot()
 	if err != nil {
@@ -264,14 +266,14 @@ func TestClean_BuildCachesRemoveTheLegacyRootfsTree(t *testing.T) {
 	if !HasLegacyRootfs() {
 		t.Fatal("the legacy tree must be reported before the clean")
 	}
-	if _, err := Clean(CleanOpts{BuildCaches: true}); err != nil {
+	if _, err := Clean(CleanOpts{Runners: true}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(legacy); !os.IsNotExist(err) {
 		t.Errorf("legacy rootfs tree still there: %v", err)
 	}
 	if _, err := os.Stat(current); err != nil {
-		t.Errorf("a build-cache clean must keep the current images: %v", err)
+		t.Errorf("a runners clean must keep the current images: %v", err)
 	}
 	if HasLegacyRootfs() {
 		t.Error("nothing legacy left to report")

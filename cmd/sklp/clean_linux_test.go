@@ -12,9 +12,8 @@ func TestCleanNeedsConfirm(t *testing.T) {
 		opts cleanOpts
 		want bool
 	}{
-		{"default run is rebuildable only", cleanOpts{}, false},
-		{"images stay rebuildable", cleanOpts{images: true}, false},
-		{"deep destroys spaces and their data", cleanOpts{deep: true}, true},
+		{"caches are rebuildable", cleanOpts{runners: true, ci: true, build: true, images: true}, false},
+		{"spaces destroy their data", cleanOpts{spaces: true}, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -25,19 +24,36 @@ func TestCleanNeedsConfirm(t *testing.T) {
 	}
 }
 
+func TestParseCleanScopes(t *testing.T) {
+	o, err := parseCleanScopes(nil)
+	if err != nil || !o.none() {
+		t.Fatalf("no scope must select nothing: %+v %v", o, err)
+	}
+	o, err = parseCleanScopes([]string{"all"})
+	if err != nil || !o.runners || !o.ci || !o.build || !o.images || o.spaces {
+		t.Errorf("all must be every cache and never spaces: %+v %v", o, err)
+	}
+	o, err = parseCleanScopes([]string{"runners", "build"})
+	if err != nil || !o.runners || !o.build || o.ci || o.images {
+		t.Errorf("scopes must combine without widening: %+v %v", o, err)
+	}
+	if _, err := parseCleanScopes([]string{"--deep"}); err == nil {
+		t.Error("an unknown scope must be refused")
+	}
+}
+
 func TestCleanCacheLabels(t *testing.T) {
-	base := strings.Join(cleanCacheLabels(cleanOpts{}), ", ")
-	if strings.Contains(base, "images") {
-		t.Errorf("default run must not announce images: %s", base)
+	runners := strings.Join(cleanCacheLabels(cleanOpts{runners: true}), ", ")
+	if strings.Contains(runners, "ci-toolcache") {
+		t.Errorf("runners must keep the CI tool cache: %s", runners)
+	}
+	ci := strings.Join(cleanCacheLabels(cleanOpts{ci: true}), ", ")
+	if ci != "ci-toolcache" {
+		t.Errorf("ci must announce the CI tool cache only: %s", ci)
 	}
 	withImages := strings.Join(cleanCacheLabels(cleanOpts{images: true}), ", ")
-	if !strings.Contains(withImages, "images") {
-		t.Errorf("--images must announce the image cache: %s", withImages)
-	}
-	// Volumes are never a cache label: they belong to a space and are destroyed
-	// with it by --deep, never collected on their own.
-	if strings.Contains(withImages, "volumes") {
-		t.Errorf("volumes must not be announced as a cache: %s", withImages)
+	if !strings.Contains(withImages, "images") || strings.Contains(withImages, "volumes") {
+		t.Errorf("images must announce the image cache and never volumes: %s", withImages)
 	}
 }
 
@@ -45,7 +61,7 @@ func TestCleanCacheLabels(t *testing.T) {
 // safe way to inspect a reap that SIGKILLs processes of vanished spaces.
 func TestRunClean_DryRunDeletesNothing(t *testing.T) {
 	var out bytes.Buffer
-	if rc := runClean(&out, strings.NewReader(""), cleanOpts{dryRun: true}); rc != 0 {
+	if rc := runClean(&out, strings.NewReader(""), cleanOpts{runners: true, dryRun: true}); rc != 0 {
 		t.Fatalf("dry run rc=%d out=%s", rc, out.String())
 	}
 	got := out.String()
@@ -63,7 +79,7 @@ func TestRunClean_DryRunDeletesNothing(t *testing.T) {
 // An empty answer at the prompt aborts: a bare Enter must never destroy volumes.
 func TestRunClean_ConfirmDefaultsToAbort(t *testing.T) {
 	var out bytes.Buffer
-	if rc := runClean(&out, strings.NewReader("\n"), cleanOpts{deep: true}); rc != 0 {
+	if rc := runClean(&out, strings.NewReader("\n"), cleanOpts{spaces: true}); rc != 0 {
 		t.Fatalf("aborted run rc=%d out=%s", rc, out.String())
 	}
 	got := out.String()
