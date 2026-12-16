@@ -108,7 +108,7 @@ func ReadUsage(entryDir string) (Usage, bool) {
 // A rootfs is bind-mounted read-only into every container of a run that uses
 // it, so unlinking it mid-run strands the mount on a vanished source and the
 // container's own binaries disappear underneath it. buildLocks cannot serve
-// here: it is in-process, and the collector runs from another `sklp cache gc`
+// here: it is in-process, and the collector runs from another `sklp clean light`
 // process entirely.
 func Lock(cacheRoot, hash string) func() {
 	dir := filepath.Dir(layoutFor(cacheRoot, hash).rootfs)

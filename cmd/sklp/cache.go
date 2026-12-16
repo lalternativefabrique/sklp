@@ -7,8 +7,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strconv"
-	"strings"
 
 	"github.com/lalternativefabrique/sklp/internal/cli"
 	"github.com/lalternativefabrique/sklp/internal/remotecache"
@@ -46,38 +44,8 @@ func cacheCommand() cli.Command {
 					return 0
 				},
 			},
-			cacheGCCommand(),
 		},
 	}
-}
-
-// parseCacheSize accepts a plain byte count or a K/M/G/T suffix. An empty value
-// means "use the built-in budget", signalled by -1 so an explicit 0 (disable
-// the LRU pass) stays distinguishable from "unset".
-func parseCacheSize(raw string) (int64, error) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return -1, nil
-	}
-	mult := int64(1)
-	switch unit := raw[len(raw)-1]; unit {
-	case 'K', 'k':
-		mult = 1 << 10
-	case 'M', 'm':
-		mult = 1 << 20
-	case 'G', 'g':
-		mult = 1 << 30
-	case 'T', 't':
-		mult = 1 << 40
-	}
-	if mult > 1 {
-		raw = raw[:len(raw)-1]
-	}
-	n, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
-	if err != nil || n < 0 {
-		return 0, fmt.Errorf("invalid --max-size %q: want a byte count, optionally suffixed K/M/G/T", raw)
-	}
-	return n * mult, nil
 }
 
 // writeCacheStatus renders the cache status report to w. Split out from

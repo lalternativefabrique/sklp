@@ -3,68 +3,35 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"io"
-	"os"
 	"sort"
 	"strings"
 
-	"github.com/lalternativefabrique/sklp/internal/cli"
 	"github.com/lalternativefabrique/sklp/internal/plan"
 	"github.com/lalternativefabrique/sklp/space"
 )
 
-// cacheGCCommand declares `sklp cache gc`. Where `sklp clean` wipes, gc
-// reclaims selectively: CI tool caches whose checkout is gone, then the
-// least-recently-used ones once the total exceeds a budget. Every CI run does
-// this automatically; the verb exists for the buckets predating the origin
-// sidecar (never provably dead, so never auto-collected) and to inspect the
-// decision with --dry-run before it acts.
-func cacheGCCommand() cli.Command {
-	return cli.Command{
-		Name:  "gc",
-		Short: "Reclaim CI tool caches of deleted checkouts (--dry-run to preview)",
-		Flags: []cli.Flag{
-			{Name: "dry-run", Type: cli.BoolFlag, Usage: "report what would be reclaimed without removing anything"},
-			{Name: "max-size", Type: cli.StringFlag, StringDefault: "", Usage: "LRU budget for ci-toolcache, e.g. 12G (0 disables; default 12G)"},
-			{Name: "runner-max-size", Type: cli.StringFlag, StringDefault: "", Usage: "LRU budget for built runner rootfs trees, e.g. 16G (0 disables; default 16G)"},
-		},
-		Run: func(_ context.Context, args cli.Args) int {
-			max, err := parseCacheSize(args.String("max-size"))
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "sklp cache gc: %v\n", err)
-				return 2
-			}
-			if max < 0 {
-				max = space.DefaultToolcacheBudget()
-			}
-			runnerMax, err := parseCacheSize(args.String("runner-max-size"))
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "sklp cache gc: %v\n", err)
-				return 2
-			}
-			if runnerMax < 0 {
-				runnerMax = space.DefaultRunnerBudget()
-			}
-			dry := args.Bool("dry-run")
-			rc := runCacheGC(os.Stdout, os.Stderr, space.ToolcacheGCOpts{
-				Orphans: true, MaxBytes: max, DryRun: dry,
-			})
-			if rrc := runRunnerGC(os.Stdout, os.Stderr, space.RunnerGCOpts{
-				Partial: true, MaxBytes: runnerMax, DryRun: dry,
-			}); rrc != 0 {
-				return rrc
-			}
-			if irc := runImageGC(os.Stdout, os.Stderr, dry); irc != 0 {
-				return irc
-			}
-			if brc := runBuildCacheGC(os.Stdout, os.Stderr, plan.NativeImageCacheRoot(), dry); brc != 0 {
-				return brc
-			}
-			return rc
-		},
+// runLightClean reclaims only what nothing uses: CI tool caches of deleted
+// checkouts then the least-recently-used ones over budget, runners over
+// budget, images unused for a week, and the publish build cache over budget.
+// Anything held by a live space, CI or build is kept.
+func runLightClean(out, errOut io.Writer, dry bool) int {
+	rc := runCacheGC(out, errOut, space.ToolcacheGCOpts{
+		Orphans: true, MaxBytes: space.DefaultToolcacheBudget(), DryRun: dry,
+	})
+	if rrc := runRunnerGC(out, errOut, space.RunnerGCOpts{
+		Partial: true, MaxBytes: space.DefaultRunnerBudget(), DryRun: dry,
+	}); rrc != 0 {
+		return rrc
 	}
+	if irc := runImageGC(out, errOut, dry); irc != 0 {
+		return irc
+	}
+	if brc := runBuildCacheGC(out, errOut, plan.NativeImageCacheRoot(), dry); brc != 0 {
+		return brc
+	}
+	return rc
 }
 
 // runCacheGC executes a collection pass and renders it. Split from the verb
@@ -72,7 +39,7 @@ func cacheGCCommand() cli.Command {
 func runCacheGC(out, errOut io.Writer, opts space.ToolcacheGCOpts) int {
 	res, err := space.CollectToolcache(opts)
 	if err != nil {
-		fmt.Fprintf(errOut, "sklp cache gc: %v\n", err)
+		fmt.Fprintf(errOut, "sklp clean light: %v\n", err)
 		return 1
 	}
 	verb := "reclaimed"
@@ -99,7 +66,7 @@ func runCacheGC(out, errOut io.Writer, opts space.ToolcacheGCOpts) int {
 			names = append(names, n)
 		}
 		sort.Strings(names)
-		fmt.Fprintf(errOut, "sklp cache gc: could not remove %d bucket(s): %s\n", len(names), strings.Join(names, ", "))
+		fmt.Fprintf(errOut, "sklp clean light: could not remove %d bucket(s): %s\n", len(names), strings.Join(names, ", "))
 		return 1
 	}
 	return 0
@@ -114,7 +81,7 @@ func runCacheGC(out, errOut io.Writer, opts space.ToolcacheGCOpts) int {
 func runImageGC(out, errOut io.Writer, dry bool) int {
 	res, err := space.ImageGC(dry)
 	if err != nil {
-		fmt.Fprintf(errOut, "sklp cache gc: %v\n", err)
+		fmt.Fprintf(errOut, "sklp clean light: %v\n", err)
 		return 1
 	}
 	verb := "reclaimed"
@@ -160,7 +127,7 @@ func writeBuildCacheStatus(w io.Writer) {
 func runBuildCacheGC(out, errOut io.Writer, root string, dry bool) int {
 	res, err := space.CollectBuildCache(root, space.BuildCacheGCOpts{DryRun: dry})
 	if err != nil {
-		fmt.Fprintf(errOut, "sklp cache gc: %v\n", err)
+		fmt.Fprintf(errOut, "sklp clean light: %v\n", err)
 		return 1
 	}
 	if res.Busy {
@@ -192,7 +159,7 @@ func short(digest string) string {
 func runRunnerGC(out, errOut io.Writer, opts space.RunnerGCOpts) int {
 	res, err := space.CollectRunner(opts)
 	if err != nil {
-		fmt.Fprintf(errOut, "sklp cache gc: %v\n", err)
+		fmt.Fprintf(errOut, "sklp clean light: %v\n", err)
 		return 1
 	}
 	verb := "reclaimed"
@@ -213,7 +180,7 @@ func runRunnerGC(out, errOut io.Writer, opts space.RunnerGCOpts) int {
 			names = append(names, n)
 		}
 		sort.Strings(names)
-		fmt.Fprintf(errOut, "sklp cache gc: could not remove %d rootfs(es): %s\n", len(names), strings.Join(names, ", "))
+		fmt.Fprintf(errOut, "sklp clean light: could not remove %d rootfs(es): %s\n", len(names), strings.Join(names, ", "))
 		return 1
 	}
 	return 0

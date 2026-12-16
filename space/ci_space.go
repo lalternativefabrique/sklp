@@ -78,7 +78,7 @@ func runViaSpace(ctx context.Context, cfg Config) (string, error) {
 		runnerHash = filepath.Base(filepath.Dir(runnerRootfs))
 	}
 	// Held until every container mounting this rootfs is torn down, so a
-	// concurrent `sklp cache gc` cannot unlink it mid-run.
+	// concurrent `sklp clean light` cannot unlink it mid-run.
 	defer unlockRootfs()
 	if err != nil {
 		return "", fmt.Errorf("spawner(embedded): build space rootfs: %w", err)

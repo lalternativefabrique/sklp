@@ -72,36 +72,3 @@ func TestHumanBytes(t *testing.T) {
 		}
 	}
 }
-
-func TestParseCacheSize(t *testing.T) {
-	cases := []struct {
-		in   string
-		want int64
-		bad  bool
-	}{
-		{in: "", want: -1},
-		{in: "0", want: 0},
-		{in: "4096", want: 4096},
-		{in: "12G", want: 12 << 30},
-		{in: "512m", want: 512 << 20},
-		{in: "2T", want: 2 << 40},
-		{in: "-1", bad: true},
-		{in: "big", bad: true},
-	}
-	for _, c := range cases {
-		got, err := parseCacheSize(c.in)
-		if c.bad {
-			if err == nil {
-				t.Errorf("parseCacheSize(%q) = %d, want an error", c.in, got)
-			}
-			continue
-		}
-		if err != nil {
-			t.Errorf("parseCacheSize(%q): %v", c.in, err)
-			continue
-		}
-		if got != c.want {
-			t.Errorf("parseCacheSize(%q) = %d, want %d", c.in, got, c.want)
-		}
-	}
-}
