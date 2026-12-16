@@ -12,7 +12,7 @@ func TestCleanNeedsConfirm(t *testing.T) {
 		opts cleanOpts
 		want bool
 	}{
-		{"caches are rebuildable", cleanOpts{runners: true, ci: true, build: true, images: true}, false},
+		{"caches are rebuildable", cleanOpts{runners: true, ci: true, dev: true, publish: true, images: true}, false},
 		{"spaces destroy their data", cleanOpts{spaces: true}, true},
 	}
 	for _, tc := range cases {
@@ -30,12 +30,17 @@ func TestParseCleanScopes(t *testing.T) {
 		t.Fatalf("no scope must select nothing: %+v %v", o, err)
 	}
 	o, err = parseCleanScopes([]string{"all"})
-	if err != nil || !o.runners || !o.ci || !o.build || !o.images || o.spaces {
+	if err != nil || !o.runners || !o.ci || !o.dev || !o.publish || !o.images || o.spaces {
 		t.Errorf("all must be every cache and never spaces: %+v %v", o, err)
 	}
-	o, err = parseCleanScopes([]string{"runners", "build"})
-	if err != nil || !o.runners || !o.build || o.ci || o.images {
+	o, err = parseCleanScopes([]string{"runners", "dev"})
+	if err != nil || !o.runners || !o.dev || o.ci || o.publish || o.images {
 		t.Errorf("scopes must combine without widening: %+v %v", o, err)
+	}
+	for _, old := range []string{"--deep", "build"} {
+		if _, err := parseCleanScopes([]string{old}); err == nil {
+			t.Errorf("scope %q must be refused", old)
+		}
 	}
 	if _, err := parseCleanScopes([]string{"--deep"}); err == nil {
 		t.Error("an unknown scope must be refused")
@@ -52,8 +57,11 @@ func TestCleanCacheLabels(t *testing.T) {
 		t.Errorf("ci must announce the CI tool cache only: %s", ci)
 	}
 	withImages := strings.Join(cleanCacheLabels(cleanOpts{images: true}), ", ")
-	if !strings.Contains(withImages, "images") || strings.Contains(withImages, "volumes") {
-		t.Errorf("images must announce the image cache and never volumes: %s", withImages)
+	if withImages != "images" {
+		t.Errorf("images must announce the runtime images only, never publish or volumes: %s", withImages)
+	}
+	if dev := strings.Join(cleanCacheLabels(cleanOpts{dev: true}), ", "); strings.Contains(dev, "publish") {
+		t.Errorf("dev must not reach the publish cache: %s", dev)
 	}
 }
 

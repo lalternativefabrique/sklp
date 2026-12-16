@@ -87,8 +87,9 @@ Verbs:
   flag        Manage a project's feature flags (list, enable, disable)
   cache       Inspect the repo cache state / collect the CI tool cache
               ('cache status', 'cache gc')
-  clean       Free disk space by scope: runners, ci, build, images, spaces,
-              all. Bare 'sklp clean' only sizes each scope. '--dry-run'
+  clean       Free disk space by system: dev, ci, runners, publish, images,
+              spaces, all. Bare 'sklp clean' sizes each scope and says what
+              removing it slows down. '--dry-run'
               previews without deleting.
   runner      Build the project runner image from .sklp/space.yaml
   version     Print the sklp binary version (use -short for the bare tag)
