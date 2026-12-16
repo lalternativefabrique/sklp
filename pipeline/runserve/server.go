@@ -432,12 +432,12 @@ func (s *Server) handleCacheClean(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "resolve sklp binary: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
-	args := []string{"clean", "--force"}
+	args := []string{"clean", "--force", "runners", "ci", "build"}
 	if req.Images {
-		args = append(args, "--images")
+		args = append(args, "images")
 	}
 	if req.Deep {
-		args = append(args, "--deep")
+		args = append(args, "spaces")
 	}
 	cmd := exec.CommandContext(r.Context(), exe, args...)
 	var out bytes.Buffer

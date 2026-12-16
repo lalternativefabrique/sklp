@@ -22,12 +22,13 @@ type CleanOpts struct {
 	// state, so callers that must preserve a live deployment set it false and
 	// purge idle spaces individually instead.
 	Spaces bool
-	// BuildCaches clears the reconstructible build caches (runner/<recipe-hash>
-	// rootfs builds + ci-toolcache/). These are NEVER deployment state — a
-	// rebuild recreates them — so they are safe to drop even while a deployment
-	// runs. Split from Spaces so `sklp clean --images` can reclaim these (often the
-	// largest caches) without wiping any space's state.
-	BuildCaches bool
+	// Runners clears the CI runner rootfs builds (runner/<recipe-hash>), the
+	// `sklp image push` scratch and the legacy rootfs tree. A rebuild recreates
+	// them; they are never deployment state.
+	Runners bool
+	// CIToolcache clears the CI tool caches (Go modules and build cache, pnpm
+	// store, cargo, toolchains). Reconstructible, but every CI after it is cold.
+	CIToolcache bool
 	// Volumes also removes named volumes — DESTROYS persistent data (Postgres
 	// DB, NATS store). Orthogonal to the scopes above.
 	Volumes bool
@@ -39,10 +40,9 @@ type CleanResult struct {
 	// tag→digest pointers) was cleared.
 	RemovedImages bool
 	// RemovedSpaces is true when per-space state was cleared.
-	RemovedSpaces bool
-	// RemovedBuildCaches is true when the runner rootfs builds + ci-toolcache
-	// were cleared.
-	RemovedBuildCaches bool
+	RemovedSpaces      bool
+	RemovedRunners     bool
+	RemovedCIToolcache bool
 	// VolumesSkipped lists named volumes left in place because the caller did
 	// not opt into removing them (they hold persistent data — a Postgres DB,
 	// a NATS store — that a routine cache clean must not destroy).
@@ -119,29 +119,30 @@ func Clean(opts CleanOpts) (CleanResult, error) {
 		}
 		// An extracted rootfs keeps the owners its layers declare, subuids
 		// the operator cannot unlink as itself.
-		for _, sub := range []string{"rootfs", "blobs", "refs"} {
-			if err := subidRemoveAll(filepath.Join(root, sub)); err != nil {
-				return res, fmt.Errorf("clean %s: %w", sub, err)
+		for _, dir := range imageDirs(root) {
+			if err := subidRemoveAll(dir); err != nil {
+				return res, fmt.Errorf("clean %s: %w", dir, err)
 			}
 		}
 		res.RemovedImages = true
 	}
 
-	if opts.BuildCaches {
-		// runner/ and ci-toolcache/ hold subuid-owned files (go mod cache, build
-		// artefacts written by container uid 0); image-push/ is `sklp image push`
-		// scratch. Route through subidRemoveAll so the userns remap lets us unlink
-		// them. All reconstructible, never deployment state, so safe to drop
-		// independently of Spaces.
-		for _, sub := range []string{"runner", "ci-toolcache", "image-push"} {
-			if err := subidRemoveAll(filepath.Join(root, sub)); err != nil {
-				return res, fmt.Errorf("clean %s: %w", sub, err)
+	if opts.Runners {
+		for _, dir := range runnerDirs(root) {
+			if err := subidRemoveAll(dir); err != nil {
+				return res, fmt.Errorf("clean %s: %w", dir, err)
 			}
 		}
-		if err := subidRemoveAll(legacyRootfsDir(root)); err != nil {
-			return res, fmt.Errorf("clean legacy rootfs cache: %w", err)
+		res.RemovedRunners = true
+	}
+
+	if opts.CIToolcache {
+		for _, dir := range ciToolcacheDirs(root) {
+			if err := subidRemoveAll(dir); err != nil {
+				return res, fmt.Errorf("clean %s: %w", dir, err)
+			}
 		}
-		res.RemovedBuildCaches = true
+		res.RemovedCIToolcache = true
 	}
 
 	if opts.Spaces {
@@ -162,6 +163,28 @@ func Clean(opts CleanOpts) (CleanResult, error) {
 // left half done only take disk.
 func legacyRootfsDir(root string) string {
 	return filepath.Join(filepath.Dir(root), "rootfs")
+}
+
+func runnerDirs(root string) []string {
+	return []string{filepath.Join(root, "runner"), filepath.Join(root, "image-push"), legacyRootfsDir(root)}
+}
+
+func ciToolcacheDirs(root string) []string {
+	return []string{filepath.Join(root, "ci-toolcache")}
+}
+
+func imageDirs(root string) []string {
+	return []string{filepath.Join(root, "rootfs"), filepath.Join(root, "blobs"), filepath.Join(root, "refs")}
+}
+
+// CleanScopeDirs lists the directories each Clean scope removes, so a caller
+// can size a scope before deleting it.
+func CleanScopeDirs() (runners, ciToolcache, images []string, err error) {
+	root, err := cacheRoot()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return runnerDirs(root), ciToolcacheDirs(root), imageDirs(root), nil
 }
 
 // HasLegacyRootfs reports whether the legacy image tree is still on disk.
@@ -241,4 +264,14 @@ func pruneEmptySpaceDir(dir string) {
 	if entries, err := os.ReadDir(dir); err == nil && len(entries) == 0 {
 		os.Remove(dir)
 	}
+}
+
+// DirsSize sums the regular files under dirs. Unreadable subtrees (subuid-owned
+// 0700 dirs) are skipped, so the total can undercount.
+func DirsSize(dirs ...string) int64 {
+	var total int64
+	for _, d := range dirs {
+		total += dirSize(d)
+	}
+	return total
 }

@@ -16,71 +16,134 @@ import (
 	"github.com/lalternativefabrique/sklp/space/spacenet"
 )
 
-// cleanCommand declares `sklp clean` — the single housekeeping verb. Its flags
-// escalate along the axis that actually matters to the operator: the default
-// only drops caches a local rebuild recreates, --images adds caches that cost a
-// network re-pull, --deep reaches deployment state, and -v destroys data. The
-// host toolchain cache (~/.cache/skt) is deliberately out of scope: it is shared
-// with skt and re-fetching it is the slowest reconstruction of all.
+// cleanCommand declares `sklp clean`. Nothing is removed unless a scope is
+// named: a bare run sizes every scope and prints the commands. The host
+// toolchain cache (~/.cache/skt) is owned by skt and never touched.
 func cleanCommand() cli.Command {
 	return cli.Command{
 		Name:  "clean",
-		Short: "Free disk space: rebuildable caches + dead runtime state (--images, --deep widen it)",
-		Long: "Remove what is rebuildable or already dead: the dev build cache, the CI runner\n" +
-			"caches, orphaned processes and residual cgroups. Running deployments are ALWAYS\n" +
-			"kept — a live service is not garbage; use `sklp deploy delete` to stop one.\n\n" +
-			"--images also clears the OCI image cache (re-pulled next run, and every space's\n" +
-			"overlay scratch goes with it). --deep tears down idle spaces WITH their named\n" +
-			"volumes — that is persistent data (a Postgres DB, a NATS store), and deleting a\n" +
-			"space deletes the space. Every deleted volume is named in the output.\n\n" +
-			"Every scope is machine-global: caches are shared by all repositories on this\n" +
-			"host, so a clean run from one repo affects the others. The host toolchain cache\n" +
-			"(~/.cache/skt) is never touched.\n\n" +
-			"Use --dry-run to preview exactly what would be removed without touching anything.",
+		Short: "Free disk space by scope: runners, ci, build, images, spaces, all (bare: sizes only)",
+		Long: "Without a scope, print what each scope holds and delete nothing.\n\n" +
+			"  runners  dead CI runner rootfs builds, image-push scratch, orphaned processes and cgroups\n" +
+			"  ci       CI tool caches (Go, pnpm, cargo, toolchains): the next CIs run cold\n" +
+			"  build    dev build cache and image-build step cache\n" +
+			"  images   OCI images and image-build caches (re-pulled next run, drops every space's overlay)\n" +
+			"  spaces   idle spaces WITH their named volumes: destroys data (Postgres, NATS); asks first\n" +
+			"  all      runners, ci, build and images (never spaces)\n\n" +
+			"Scopes combine (`sklp clean runners build`). Running deployments are always kept.\n" +
+			"Every scope is machine-global: caches are shared by all repositories on this host.",
+		Positionals: []cli.Positional{{Name: "scope", Variadic: true}},
 		Flags: []cli.Flag{
 			{Name: "dry-run", Type: cli.BoolFlag, Usage: "print what would be removed, delete nothing"},
-			{Name: "images", Type: cli.BoolFlag, Usage: "also clear the OCI image cache (re-pulled next run)"},
-			{Name: "deep", Type: cli.BoolFlag, Usage: "also tear down idle spaces and their volumes (running containers are kept)"},
 			{Name: "force", Type: cli.BoolFlag, Usage: "skip the confirmation prompt", Aliases: []string{"f"}},
 		},
 		Run: func(_ context.Context, args cli.Args) int {
-			return runClean(os.Stdout, os.Stdin, cleanOpts{
-				dryRun: args.Bool("dry-run"),
-				images: args.Bool("images"),
-				deep:   args.Bool("deep"),
-				force:  args.Bool("force"),
-			})
+			opts, err := parseCleanScopes(args.Positionals())
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "sklp clean: %v\n", err)
+				return 2
+			}
+			opts.dryRun = args.Bool("dry-run")
+			opts.force = args.Bool("force")
+			if opts.none() {
+				printCleanScopes(os.Stdout)
+				return 0
+			}
+			return runClean(os.Stdout, os.Stdin, opts)
 		},
 	}
 }
 
 type cleanOpts struct {
-	dryRun bool
-	images bool
-	deep   bool
-	force  bool
+	runners bool
+	ci      bool
+	build   bool
+	images  bool
+	spaces  bool
+	dryRun  bool
+	force   bool
 }
 
-// needsConfirm gates the prompt on reaching past rebuildable caches. The default
-// run only drops what a rebuild recreates and what is already dead, so asking
-// there would train the operator to confirm blindly; --deep removes deployment
-// state AND its data, which must never happen on a typo.
-func (o cleanOpts) needsConfirm() bool { return o.deep }
+func (o cleanOpts) none() bool {
+	return !o.runners && !o.ci && !o.build && !o.images && !o.spaces
+}
+
+func parseCleanScopes(scopes []string) (cleanOpts, error) {
+	var o cleanOpts
+	for _, s := range scopes {
+		switch s {
+		case "runners":
+			o.runners = true
+		case "ci":
+			o.ci = true
+		case "build":
+			o.build = true
+		case "images":
+			o.images = true
+		case "spaces":
+			o.spaces = true
+		case "all":
+			o.runners, o.ci, o.build, o.images = true, true, true, true
+		default:
+			return o, fmt.Errorf("unknown scope %q (runners, ci, build, images, spaces, all)", s)
+		}
+	}
+	return o, nil
+}
+
+// needsConfirm gates the prompt on reaching deployment state: every other
+// scope only drops what a rebuild recreates, and asking there would train the
+// operator to confirm blindly.
+func (o cleanOpts) needsConfirm() bool { return o.spaces }
+
+func printCleanScopes(out io.Writer) {
+	runners, ci, images, err := space.CleanScopeDirs()
+	if err != nil {
+		fmt.Fprintf(out, "sklp clean: %v\n", err)
+		return
+	}
+	imageBuild := plan.NativeImageCacheRoot()
+	stepCache := imagebuild.StepCacheDir(imageBuild)
+	buildSize := space.DirsSize(devstack.BuildCacheDir(), stepCache)
+	imageSize := space.DirsSize(images...) + space.DirsSize(imageBuild) - space.DirsSize(stepCache)
+	rows := []struct{ scope, size, what string }{
+		{"runners", humanBytes(space.DirsSize(runners...)), "dead CI runners + orphaned processes"},
+		{"ci", humanBytes(space.DirsSize(ci...)), "CI tool caches (next CIs run cold)"},
+		{"build", humanBytes(buildSize), "dev build + image-build steps"},
+		{"images", humanBytes(imageSize), "OCI images (re-pulled next run)"},
+		{"spaces", fmt.Sprintf("%d idle", len(idleSpaceNames())), "idle spaces AND their volumes (data)"},
+	}
+	fmt.Fprintln(out, "sklp clean — nothing deleted. Name what to remove:")
+	for _, r := range rows {
+		fmt.Fprintf(out, "  sklp clean %-8s %12s  %s\n", r.scope, r.size, r.what)
+	}
+	fmt.Fprintln(out, "  sklp clean all      runners + ci + build + images, never spaces")
+	fmt.Fprintln(out, "Sizes skip unreadable subuid-owned dirs and can undercount. Add --dry-run to preview a scope.")
+}
 
 // runClean plans, previews, confirms when the selection reaches deployment state
 // or data, then applies. Returns the process exit code.
 func runClean(out io.Writer, in io.Reader, opts cleanOpts) int {
 	protected := liveDeploymentCgroups()
-	procPlan := spacenet.ReapOrphanProcs(true)
-	cgPlan := spacenet.ReapOrphanCgroups(protected, true, nil, nil)
-	unownedPlan := spacenet.ReapUnownedCgroups(knownSpacePrefixes(), protected, true, nil, nil)
+	var procPlan spacenet.OrphanProcReapResult
+	var cgPlan spacenet.CgroupReapResult
+	var unownedPlan spacenet.CgroupReapResult
+	if opts.runners {
+		procPlan = spacenet.ReapOrphanProcs(true)
+		cgPlan = spacenet.ReapOrphanCgroups(protected, true, nil, nil)
+		unownedPlan = spacenet.ReapUnownedCgroups(knownSpacePrefixes(), protected, true, nil, nil)
+	}
 
 	fmt.Fprintln(out, "sklp clean — plan:")
-	printProcPlan(out, procPlan)
-	printCgroupPlan(out, cgPlan)
-	printUnownedCgroupPlan(out, notIn(unownedPlan.EmptyRemoved, cgPlan.EmptyRemoved))
-	fmt.Fprintf(out, "  CACHES: %s\n", strings.Join(cleanCacheLabels(opts), ", "))
-	if opts.deep {
+	if opts.runners {
+		printProcPlan(out, procPlan)
+		printCgroupPlan(out, cgPlan)
+		printUnownedCgroupPlan(out, notIn(unownedPlan.EmptyRemoved, cgPlan.EmptyRemoved))
+	}
+	if labels := cleanCacheLabels(opts); len(labels) > 0 {
+		fmt.Fprintf(out, "  CACHES: %s\n", strings.Join(labels, ", "))
+	}
+	if opts.spaces {
 		printIdleSpacePlan(out, idleSpaceNames())
 	}
 	if kept := notIn(cgPlan.Protected, unownedPlan.EmptyRemoved); len(kept) > 0 {
@@ -98,18 +161,19 @@ func runClean(out io.Writer, in io.Reader, opts cleanOpts) int {
 	}
 
 	rc := 0
-	spacenet.ReapOrphanProcs(false)
-	spacenet.ReapOrphanCgroups(protected, false, killPid, os.Remove)
-	// Recompute the owned prefixes at apply time: a space could have been torn
-	// down since the plan, and a stale prefix would shield a cgroup that is now
-	// unreachable — exactly the leak this pass exists to clear.
-	spacenet.ReapUnownedCgroups(knownSpacePrefixes(), protected, false, killPid, os.Remove)
+	if opts.runners {
+		spacenet.ReapOrphanProcs(false)
+		spacenet.ReapOrphanCgroups(protected, false, killPid, os.Remove)
+		// Recompute the owned prefixes at apply time: a space could have been torn
+		// down since the plan, and a stale prefix would shield a cgroup that is now
+		// unreachable — exactly the leak this pass exists to clear.
+		spacenet.ReapUnownedCgroups(knownSpacePrefixes(), protected, false, killPid, os.Remove)
+	}
 
-	if opts.deep {
+	if opts.spaces {
 		// reg.Purge keeps every space with a running container, so this never
 		// stops a live deployment. It is also the only correct teardown path: a
-		// bare RemoveAll on spaces/ would leave overlay mounts behind. Volumes go
-		// with their space — deleting a space deletes the space.
+		// bare RemoveAll on spaces/ would leave overlay mounts behind.
 		if reg, err := newSpaceRegistry(); err == nil {
 			ctx := context.Background()
 			volumes := volumesBySpace(ctx, reg)
@@ -128,13 +192,15 @@ func runClean(out io.Writer, in io.Reader, opts cleanOpts) int {
 		}
 	}
 
-	if err := spacenet.RemoveAllAsRoot(devstack.BuildCacheDir()); err != nil {
-		fmt.Fprintf(out, "sklp clean: dev build cache: %v\n", err)
-		rc = 1
-	}
-	if err := spacenet.RemoveAllAsRoot(imagebuild.StepCacheDir(plan.NativeImageCacheRoot())); err != nil {
-		fmt.Fprintf(out, "sklp clean: image-build step cache: %v\n", err)
-		rc = 1
+	if opts.build {
+		if err := spacenet.RemoveAllAsRoot(devstack.BuildCacheDir()); err != nil {
+			fmt.Fprintf(out, "sklp clean: dev build cache: %v\n", err)
+			rc = 1
+		}
+		if err := spacenet.RemoveAllAsRoot(imagebuild.StepCacheDir(plan.NativeImageCacheRoot())); err != nil {
+			fmt.Fprintf(out, "sklp clean: image-build step cache: %v\n", err)
+			rc = 1
+		}
 	}
 	if opts.images {
 		if err := spacenet.RemoveAllAsRoot(plan.NativeImageCacheRoot()); err != nil {
@@ -142,11 +208,7 @@ func runClean(out io.Writer, in io.Reader, opts cleanOpts) int {
 			rc = 1
 		}
 	}
-	// BuildCaches (runner rootfs builds + ci-toolcache + image-push scratch) is
-	// the largest reconstructible cache and never holds deployment state, so it
-	// goes in the default run. Volumes are not touched here: they belong to their
-	// space and are destroyed by the Purge above, never on their own.
-	res, err := space.Clean(space.CleanOpts{Images: opts.images, BuildCaches: true})
+	res, err := space.Clean(space.CleanOpts{Images: opts.images, Runners: opts.runners, CIToolcache: opts.ci})
 	if err != nil {
 		fmt.Fprintf(out, "sklp clean: %v\n", err)
 		rc = 1
@@ -161,16 +223,11 @@ func runClean(out io.Writer, in io.Reader, opts cleanOpts) int {
 			len(names), strings.Join(names, ", "))
 		rc = 1
 	}
-	if len(res.VolumesSkipped) > 0 {
-		sort.Strings(res.VolumesSkipped)
-		fmt.Fprintf(out, "kept %d named volume(s) (use -v to remove): %s\n",
-			len(res.VolumesSkipped), strings.Join(res.VolumesSkipped, ", "))
-	}
 	fmt.Fprintln(out, "cleaned.")
 	return rc
 }
 
-// idleSpaceNames previews what --deep would tear down. It must apply the SAME
+// idleSpaceNames previews what the spaces scope would tear down. It must apply the SAME
 // liveness test as runcRegistry.Purge — running-or-created, not "has zero
 // containers" — or the plan under-reports: a space whose only container is
 // stopped counts as live to a container-count check but is purgeable to the
@@ -219,9 +276,18 @@ func printIdleSpacePlan(out io.Writer, names []string) {
 }
 
 func cleanCacheLabels(o cleanOpts) []string {
-	labels := []string{"dev build", "image-build steps", "runner+ci-toolcache"}
-	if space.HasLegacyRootfs() {
-		labels = append(labels, "legacy rootfs")
+	var labels []string
+	if o.runners {
+		labels = append(labels, "runners")
+		if space.HasLegacyRootfs() {
+			labels = append(labels, "legacy rootfs")
+		}
+	}
+	if o.ci {
+		labels = append(labels, "ci-toolcache")
+	}
+	if o.build {
+		labels = append(labels, "dev build", "image-build steps")
 	}
 	if o.images {
 		labels = append(labels, "images", "image-build")

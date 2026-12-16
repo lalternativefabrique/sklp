@@ -44,7 +44,7 @@ func Main(args []string) int {
 		return RunForward(args[1:])
 	}
 	if len(args) > 0 && args[0] == "clean" {
-		fmt.Fprintln(os.Stderr, "sklp dev clean has moved: use `sklp clean` (add --deep to also drop idle spaces and their volumes)")
+		fmt.Fprintln(os.Stderr, "sklp dev clean has moved: use `sklp clean <scope>` (run `sklp clean` to list the scopes)")
 		return 2
 	}
 

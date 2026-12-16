@@ -55,7 +55,7 @@ func gatewayCommand() cli.Command {
 func cleanCommand() cli.Command {
 	return cli.Command{
 		Name:    "clean",
-		Short:   "Free disk space: rebuildable caches + dead runtime state (--images, --deep widen it)",
+		Short:   "Free disk space by scope: runners, ci, build, images, spaces, all (bare: sizes only)",
 		RawArgs: true,
 		Run:     func(_ context.Context, _ cli.Args) int { return relayOrNeedsLinux("clean") },
 	}
