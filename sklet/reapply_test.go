@@ -30,6 +30,7 @@ func (s *stubSupervisor) DesiredService(string) (spacemanager.Service, bool) {
 }
 func (s *stubSupervisor) RejectedSpec(spacemanager.Service) (string, bool) { return "", false }
 func (s *stubSupervisor) SetDeclaredImage(string, string)                  {}
+func (s *stubSupervisor) SetRestoreDrill(string, string)                   {}
 func (s *stubSupervisor) ServiceDiffers(svc spacemanager.Service) bool {
 	cur, ok := s.live[svc.Name]
 	return ok && cur.Image != svc.Image

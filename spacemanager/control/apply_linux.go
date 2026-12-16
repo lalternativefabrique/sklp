@@ -250,6 +250,10 @@ func applyDesired(sup Supervisor, services []spacemanager.Service, metaIn spacem
 				sup.SetDeclaredImage(name, svc.DeclaredImage)
 				changes = append(changes, "recorded declared image for "+name)
 			}
+			if cur, ok := sup.DesiredService(name); ok && cur.RestoreDrill != svc.RestoreDrill {
+				sup.SetRestoreDrill(name, svc.RestoreDrill)
+				changes = append(changes, "recorded restore drill for "+name)
+			}
 			continue
 		}
 		sup.AddService(svc)

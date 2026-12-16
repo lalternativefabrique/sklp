@@ -869,3 +869,28 @@ func TestApplyRefusesAHostAnotherSpaceRoutes(t *testing.T) {
 		t.Fatalf("re-applying the space that holds the host: %v", err)
 	}
 }
+
+func TestApplyPersistsAChangedRestoreDrillWithoutRestart(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	sup := &fakeSupervisor{
+		live: map[string]spacemanager.Service{"postgres": {Name: "postgres", Image: "pg:16", DeclaredImage: "pg:16"}},
+	}
+	c, cancel := serveFake(t, "production", sup)
+	defer cancel()
+
+	spec, _ := MarshalApplySpec([]spacemanager.Service{{Name: "postgres", Image: "pg:16", RestoreDrill: spacemanager.DrillOff}}, spacemanager.SpaceMeta{Name: "production"})
+	res, err := c.Apply(context.Background(), spec)
+	if err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	if res.Result != ResultConfigured || len(sup.reconfigured) != 0 {
+		t.Fatalf("result = %q reconfigured = %v, want configured with no restart", res.Result, sup.reconfigured)
+	}
+	services, _, err := ReadPersistedManifest("production")
+	if err != nil || len(services) != 1 || services[0].RestoreDrill != spacemanager.DrillOff {
+		t.Fatalf("persisted = %+v (%v): the restore controller reads the drill from disk", services, err)
+	}
+	if res, _ = c.Apply(context.Background(), spec); res.Result != ResultUnchanged {
+		t.Fatalf("second apply = %q, want unchanged", res.Result)
+	}
+}
