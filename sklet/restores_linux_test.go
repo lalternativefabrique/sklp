@@ -204,3 +204,31 @@ func TestRestoreControllerDeletesTheRestoreSpaceOnceTheDrillIsOff(t *testing.T) 
 		t.Fatalf("a drill was brought up despite drill: off: %+v", h.added)
 	}
 }
+
+func TestRestoreControllerPurgesALeftoverRestoreSpaceOnceTheDrillIsOff(t *testing.T) {
+	h := newHarness(t)
+	onDisk := map[string]bool{"shop-production-restore": true}
+	var purged []string
+	h.c.leftover = func(space string) bool { return onDisk[space] }
+	h.c.purge = func(space string) error {
+		purged = append(purged, space)
+		delete(onDisk, space)
+		return nil
+	}
+	h.c.delete = func(string) bool { t.Fatal("nothing runs the restore space, there is nothing to delete"); return false }
+	for i := range h.prod {
+		h.prod[i].RestoreDrill = spacemanager.DrillOff
+	}
+	h.c.tick(context.Background())
+	h.c.tick(context.Background())
+	if len(purged) != 1 || purged[0] != "shop-production-restore" {
+		t.Fatalf("purged = %v: the leftover restore data must be removed once", purged)
+	}
+}
+
+func TestRestoreControllerKeepsLeftoversWhileTheDrillIsOn(t *testing.T) {
+	h := newHarness(t)
+	h.c.leftover = func(string) bool { return true }
+	h.c.purge = func(space string) error { t.Fatalf("purged %s while the drill is on", space); return nil }
+	h.c.tick(context.Background())
+}
