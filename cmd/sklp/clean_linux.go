@@ -12,7 +12,6 @@ import (
 	"github.com/lalternativefabrique/sklp/internal/cli"
 	"github.com/lalternativefabrique/sklp/internal/plan"
 	"github.com/lalternativefabrique/sklp/space"
-	"github.com/lalternativefabrique/sklp/space/imagebuild"
 	"github.com/lalternativefabrique/sklp/space/spacenet"
 )
 
@@ -22,15 +21,17 @@ import (
 func cleanCommand() cli.Command {
 	return cli.Command{
 		Name:  "clean",
-		Short: "Free disk space by scope: runners, ci, build, images, spaces, all (bare: sizes only)",
-		Long: "Without a scope, print what each scope holds and delete nothing.\n\n" +
-			"  runners  dead CI runner rootfs builds, image-push scratch, orphaned processes and cgroups\n" +
-			"  ci       CI tool caches (Go, pnpm, cargo, toolchains): the next CIs run cold\n" +
-			"  build    dev build cache and image-build step cache\n" +
-			"  images   OCI images and image-build caches (re-pulled next run, drops every space's overlay)\n" +
+		Short: "Free disk space by system: dev, ci, runners, publish, images, spaces, all (bare: sizes only)",
+		Long: "Without a scope, print what each scope holds, what removing it slows down, and delete nothing.\n\n" +
+			"  dev      sklp dev Go/pnpm caches: the next sklp dev recompiles\n" +
+			"  ci       CI tool caches (Go, pnpm, cargo, CEF, skt tools): the next CIs run cold\n" +
+			"  runners  CI runner rootfs per space.yaml + orphaned processes: each repo's next CI rebuilds its runner\n" +
+			"  publish  Dockerfile base images, step cache, Go/npm build caches: the next publishes run cold\n" +
+			"  images   images of spaces, sklp dev and the CI base: re-pulled at next start, drops every space's overlay\n" +
 			"  spaces   idle spaces WITH their named volumes: destroys data (Postgres, NATS); asks first\n" +
-			"  all      runners, ci, build and images (never spaces)\n\n" +
-			"Scopes combine (`sklp clean runners build`). Running deployments are always kept.\n" +
+			"  all      dev, ci, runners, publish and images (never spaces)\n\n" +
+			"Scopes combine (`sklp clean dev runners`). Running deployments are always kept.\n" +
+			"To remove a single image, use `sklp image list` and `sklp image rm`.\n" +
 			"Every scope is machine-global: caches are shared by all repositories on this host.",
 		Positionals: []cli.Positional{{Name: "scope", Variadic: true}},
 		Flags: []cli.Flag{
@@ -57,7 +58,8 @@ func cleanCommand() cli.Command {
 type cleanOpts struct {
 	runners bool
 	ci      bool
-	build   bool
+	dev     bool
+	publish bool
 	images  bool
 	spaces  bool
 	dryRun  bool
@@ -65,7 +67,7 @@ type cleanOpts struct {
 }
 
 func (o cleanOpts) none() bool {
-	return !o.runners && !o.ci && !o.build && !o.images && !o.spaces
+	return !o.runners && !o.ci && !o.dev && !o.publish && !o.images && !o.spaces
 }
 
 func parseCleanScopes(scopes []string) (cleanOpts, error) {
@@ -76,16 +78,18 @@ func parseCleanScopes(scopes []string) (cleanOpts, error) {
 			o.runners = true
 		case "ci":
 			o.ci = true
-		case "build":
-			o.build = true
+		case "dev":
+			o.dev = true
+		case "publish":
+			o.publish = true
 		case "images":
 			o.images = true
 		case "spaces":
 			o.spaces = true
 		case "all":
-			o.runners, o.ci, o.build, o.images = true, true, true, true
+			o.runners, o.ci, o.dev, o.publish, o.images = true, true, true, true, true
 		default:
-			return o, fmt.Errorf("unknown scope %q (runners, ci, build, images, spaces, all)", s)
+			return o, fmt.Errorf("unknown scope %q (dev, ci, runners, publish, images, spaces, all)", s)
 		}
 	}
 	return o, nil
@@ -102,33 +106,29 @@ func printCleanScopes(out io.Writer) {
 		fmt.Fprintf(out, "sklp clean: %v\n", err)
 		return
 	}
-	imageBuild := plan.NativeImageCacheRoot()
-	stepCache := imagebuild.StepCacheDir(imageBuild)
 	rows := []struct {
-		scope, what string
-		size        func() string
+		scope, slows string
+		size         func() string
 	}{
-		{"runners", "dead CI runners + orphaned processes", func() string { return humanBytes(space.DirsSize(runners...)) }},
-		{"ci", "CI tool caches (next CIs run cold)", func() string { return humanBytes(space.DirsSize(ci...)) }},
-		{"build", "dev build + image-build steps", func() string {
-			return humanBytes(space.DirsSize(devstack.BuildCacheDir(), stepCache))
-		}},
-		{"images", "OCI images (re-pulled next run)", func() string {
-			return humanBytes(space.DirsSize(images...) + space.DirsSize(imageBuild) - space.DirsSize(stepCache))
-		}},
-		{"spaces", "idle spaces AND their volumes (data)", func() string { return fmt.Sprintf("%d idle", len(idleSpaceNames())) }},
+		{"dev", "the next sklp dev recompiles", func() string { return humanBytes(space.DirsSize(devstack.BuildCacheDir())) }},
+		{"ci", "every next CI runs cold (downloads, full compile)", func() string { return humanBytes(space.DirsSize(ci...)) }},
+		{"runners", "each repo's next CI rebuilds its runner (minutes, once)", func() string { return humanBytes(space.DirsSize(runners...)) }},
+		{"publish", "every next publish re-pulls its bases and recompiles", func() string { return humanBytes(space.DirsSize(plan.NativeImageCacheRoot())) }},
+		{"images", "spaces, sklp dev and CI re-pull their images at next start", func() string { return humanBytes(space.DirsSize(images...)) }},
+		{"spaces", "destroys data: idle spaces and their volumes", func() string { return fmt.Sprintf("%d idle", len(idleSpaceNames())) }},
 	}
 	fmt.Fprintln(out, "sklp clean — nothing deleted. Name what to remove (sizing…):")
+	fmt.Fprintf(out, "  %-21s %10s  %s\n", "", "SIZE", "IF REMOVED")
 	sizes := make([]chan string, len(rows))
 	for i, r := range rows {
 		sizes[i] = make(chan string, 1)
 		go func(c chan<- string, f func() string) { c <- f() }(sizes[i], r.size)
 	}
 	for i, r := range rows {
-		fmt.Fprintf(out, "  sklp clean %-8s %12s  %s\n", r.scope, <-sizes[i], r.what)
+		fmt.Fprintf(out, "  sklp clean %-10s %10s  %s\n", r.scope, <-sizes[i], r.slows)
 	}
-	fmt.Fprintln(out, "  sklp clean all      runners + ci + build + images, never spaces")
-	fmt.Fprintln(out, "Sizes skip unreadable subuid-owned dirs and can undercount. Add --dry-run to preview a scope.")
+	fmt.Fprintln(out, "  sklp clean all        dev + ci + runners + publish + images, never spaces")
+	fmt.Fprintln(out, "One image at a time: sklp image list / sklp image rm. Sizes can undercount subuid-owned dirs.")
 }
 
 // runClean plans, previews, confirms when the selection reaches deployment state
@@ -202,19 +202,15 @@ func runClean(out io.Writer, in io.Reader, opts cleanOpts) int {
 		}
 	}
 
-	if opts.build {
+	if opts.dev {
 		if err := spacenet.RemoveAllAsRoot(devstack.BuildCacheDir()); err != nil {
 			fmt.Fprintf(out, "sklp clean: dev build cache: %v\n", err)
 			rc = 1
 		}
-		if err := spacenet.RemoveAllAsRoot(imagebuild.StepCacheDir(plan.NativeImageCacheRoot())); err != nil {
-			fmt.Fprintf(out, "sklp clean: image-build step cache: %v\n", err)
-			rc = 1
-		}
 	}
-	if opts.images {
+	if opts.publish {
 		if err := spacenet.RemoveAllAsRoot(plan.NativeImageCacheRoot()); err != nil {
-			fmt.Fprintf(out, "sklp clean: image-build cache: %v\n", err)
+			fmt.Fprintf(out, "sklp clean: publish cache: %v\n", err)
 			rc = 1
 		}
 	}
@@ -296,11 +292,14 @@ func cleanCacheLabels(o cleanOpts) []string {
 	if o.ci {
 		labels = append(labels, "ci-toolcache")
 	}
-	if o.build {
-		labels = append(labels, "dev build", "image-build steps")
+	if o.dev {
+		labels = append(labels, "dev build")
+	}
+	if o.publish {
+		labels = append(labels, "publish (base images, steps, build caches)")
 	}
 	if o.images {
-		labels = append(labels, "images", "image-build")
+		labels = append(labels, "images")
 	}
 	return labels
 }

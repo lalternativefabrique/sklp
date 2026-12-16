@@ -139,8 +139,8 @@ type RunStatusResponse struct {
 }
 
 // CacheCleanRequest is the POST /v1/cache/clean body. The route always cleans
-// the runners, ci and build scopes; Images and Deep add the images and spaces
-// scopes. It always applies (no dry-run mode — the UI button confirms before
+// the runners, ci and dev scopes; Images adds publish and images, Deep adds
+// spaces. It always applies (no dry-run mode — the UI button confirms before
 // calling), and never prompts (there is no TTY to prompt on). The handler
 // also purges the skt toolchain cache (`skt clean --all`) — sklp clean never
 // touches it, yet a poisoned tool marker breaks runs the same way.
