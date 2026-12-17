@@ -40,6 +40,7 @@ import (
 	"github.com/lalternativefabrique/sklp/internal/stackconfig"
 	"github.com/lalternativefabrique/sklp/pipeline/reporter"
 	"github.com/lalternativefabrique/sklp/pipeline/runnerimage"
+	"github.com/lalternativefabrique/sklp/pipeline/runrec"
 )
 
 // ErrPipelineFailed is returned when at least one Step exits non-zero.
@@ -225,6 +226,8 @@ func RunPipeline(ctx context.Context, p Pipeline, opts PipelineRunOptions) (Pipe
 	}
 	logF, logPath := pipelineLogFile(opts.RepoPath, p.Name)
 	defer logF.Close()
+	running := runrec.Start(opts.RepoPath, p.Name, logPath)
+	defer running.Done()
 
 	// stepActive tracks whether a StepStarted line is currently on
 	// screen. Read by the tool-log writer to decide whether SubAction
@@ -573,6 +576,7 @@ func RunPipeline(ctx context.Context, p Pipeline, opts PipelineRunOptions) (Pipe
 				stepMu.Unlock()
 			}
 			rep.StepStarted(ev.Name)
+			running.Step(ev.Name)
 			fmt.Fprintf(logF, "[sklp] step %q started %s\n", ev.Name, time.Now().Format("15:04:05.000"))
 
 			// Log the requested services (mirrors pre-2.1 behaviour).

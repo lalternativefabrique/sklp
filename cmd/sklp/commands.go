@@ -58,6 +58,7 @@ func rootCommand() cli.Command {
 			macosCommand(),
 			macosDaemonCommand(),
 			cleanCommand(),
+			psCommand(),
 			configCommand(),
 			runnerCommand(),
 			hostCommand(),
