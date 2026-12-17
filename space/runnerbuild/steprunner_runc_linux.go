@@ -158,11 +158,14 @@ func (r RuncStepRunner) ExecSteps(ctx context.Context, rootfsDir string, steps [
 		_ = os.MkdirAll(filepath.Join(absRoot, m.Target), 0o755)
 	}
 
-	bundle, err := os.MkdirTemp(r.CacheRoot, "stepbundle-*")
+	bundle, err := os.MkdirTemp(r.CacheRoot, stepBundlePrefix+"*")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(bundle)
+	if err := writeStepOwner(bundle); err != nil {
+		return err
+	}
 
 	if r.EnterPID > 0 {
 		runcBin, err = writeEnterShim(bundle, r.EnterPID, runcBin)
@@ -213,7 +216,7 @@ func (r RuncStepRunner) ExecSteps(ctx context.Context, rootfsDir string, steps [
 	}
 
 	runcRoot := filepath.Join(r.CacheRoot, "runc-build-state")
-	id := "sklp-build-" + filepath.Base(bundle)
+	id := stepContainerID(bundle)
 	logPath := filepath.Join(bundle, "step.log")
 
 	// Resolve cgroup limits (step 3). Rootless cgroups v2 needs a delegated
