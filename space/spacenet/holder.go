@@ -143,6 +143,48 @@ func (c childUserns) writeMaps(pid int) error {
 // overlayfs writes the upper with the mounter's credentials, and the child's
 // root is a subuid the worker (not the host) may chown to.
 func spawnOverlayHolder(lower, upper, work, merged string, child *childUserns) (int, error) {
+	pid, err := spawnOverlayHolderOnce(lower, upper, work, merged, child)
+	if !errors.Is(err, errOverlayUpperBusy) {
+		return pid, err
+	}
+	aside, rerr := setAsideBusyUpper(upper, work, time.Now())
+	if rerr != nil {
+		return 0, fmt.Errorf("%w; setting it aside: %v", err, rerr)
+	}
+	fmt.Fprintf(os.Stderr, "overlay holder: %s still held by a vanished mount, set aside as %s; the service starts on a fresh writable layer\n", upper, aside)
+	return spawnOverlayHolderOnce(lower, upper, work, merged, child)
+}
+
+// errOverlayUpperBusy: the kernel still marks upper/work as in use by an
+// overlay whose holder is gone (the mount survived in some namespace), so this
+// upper can never be mounted again until that namespace dies.
+var errOverlayUpperBusy = errors.New("overlay upperdir is still in use by another mount")
+
+// overlayBusyExit is the holder's exit code when the mount kept failing with
+// EBUSY, so the worker can tell it apart from any other failure.
+const overlayBusyExit = 3
+
+// setAsideBusyUpper renames a busy upper/work pair out of the way and creates
+// fresh empty ones in place. The in-use mark lives on the old inodes, so the
+// fresh pair mounts; the old one is removed with the space.
+func setAsideBusyUpper(upper, work string, now time.Time) (string, error) {
+	suffix := ".busy-" + now.UTC().Format("20060102T150405")
+	for _, d := range []string{upper, work} {
+		info, err := os.Stat(d)
+		if err != nil {
+			return "", err
+		}
+		if err := os.Rename(d, d+suffix); err != nil {
+			return "", err
+		}
+		if err := os.Mkdir(d, info.Mode().Perm()); err != nil {
+			return "", err
+		}
+	}
+	return upper + suffix, nil
+}
+
+func spawnOverlayHolderOnce(lower, upper, work, merged string, child *childUserns) (int, error) {
 	self, err := os.Executable()
 	if err != nil {
 		return 0, fmt.Errorf("overlay holder: resolve self: %w", err)
@@ -164,8 +206,7 @@ func spawnOverlayHolder(lower, upper, work, merged string, child *childUserns) (
 		if err := cmd.Start(); err != nil {
 			return 0, fmt.Errorf("overlay holder: start: %w", err)
 		}
-		reapWhenDone(cmd)
-		return awaitOverlayMounted(cmd, merged)
+		return awaitOverlayMounted(cmd, merged, reapWhenDone(cmd))
 	}
 	for _, d := range []string{upper, work, merged} {
 		if err := os.Chown(d, child.RootID, child.RootID); err != nil {
@@ -176,8 +217,7 @@ func spawnOverlayHolder(lower, upper, work, merged string, child *childUserns) (
 	if err := startChildUserns(cmd, child); err != nil {
 		return 0, fmt.Errorf("overlay holder (child userns): %w", err)
 	}
-	reapWhenDone(cmd)
-	return awaitOverlayMounted(cmd, merged)
+	return awaitOverlayMounted(cmd, merged, reapWhenDone(cmd))
 }
 
 // awaitOverlayMounted returns the holder's pid once its mount namespace holds
@@ -186,12 +226,19 @@ func spawnOverlayHolder(lower, upper, work, merged string, child *childUserns) (
 // death, the child-userns re-exec) and pivots onto an empty merged: the
 // entrypoint is then "not found" and the launch fails once before the retry
 // lands on the mounted overlay.
-func awaitOverlayMounted(cmd *exec.Cmd, merged string) (int, error) {
+func awaitOverlayMounted(cmd *exec.Cmd, merged string, exited <-chan int) (int, error) {
 	pid := cmd.Process.Pid
 	deadline := time.Now().Add(overlayMountTimeout)
 	for {
 		blob, err := os.ReadFile(fmt.Sprintf("/proc/%d/mountinfo", pid))
 		if err != nil {
+			select {
+			case code := <-exited:
+				if code == overlayBusyExit {
+					return 0, fmt.Errorf("overlay holder %d: %s: %w", pid, merged, errOverlayUpperBusy)
+				}
+			case <-time.After(time.Second):
+			}
 			return 0, fmt.Errorf("overlay holder %d exited before mounting %s", pid, merged)
 		}
 		if overlayMountedAt(blob, merged) {
@@ -381,6 +428,9 @@ func runOverlayHolder() {
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "overlay holder: mount overlay at %s: %v\n", merged, err)
+		if err == syscall.EBUSY {
+			os.Exit(overlayBusyExit)
+		}
 		os.Exit(1)
 	}
 	park() // killed via Pdeathsig when the worker exits
@@ -405,11 +455,18 @@ func rearmParentDeath() {
 // its service would otherwise stay a zombie of the worker forever; each one
 // counts against the unit's TasksMax until fork itself fails with EAGAIN
 // (2237 zombies on node-e, 2026-09-22).
-func reapWhenDone(cmd *exec.Cmd) {
+func reapWhenDone(cmd *exec.Cmd) <-chan int {
+	exited := make(chan int, 1)
 	go func() {
 		err := cmd.Wait()
-		if cmd.ProcessState != nil && !cmd.ProcessState.Success() {
-			fmt.Fprintf(os.Stderr, "holder %d exited: %v (%s)\n", cmd.ProcessState.Pid(), err, cmd.ProcessState.String())
+		code := -1
+		if cmd.ProcessState != nil {
+			code = cmd.ProcessState.ExitCode()
+			if !cmd.ProcessState.Success() {
+				fmt.Fprintf(os.Stderr, "holder %d exited: %v (%s)\n", cmd.ProcessState.Pid(), err, cmd.ProcessState.String())
+			}
 		}
+		exited <- code
 	}()
+	return exited
 }
