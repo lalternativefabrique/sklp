@@ -10,6 +10,7 @@ import (
 
 	"github.com/lalternativefabrique/sklp/internal/plan"
 	"github.com/lalternativefabrique/sklp/space"
+	"github.com/lalternativefabrique/sklp/space/runnerbuild"
 )
 
 // runLightClean reclaims only what nothing uses: CI tool caches of deleted
@@ -28,10 +29,30 @@ func runLightClean(out, errOut io.Writer, dry bool) int {
 	if irc := runImageGC(out, errOut, dry); irc != 0 {
 		return irc
 	}
+	if src := runStepReap(out, errOut, plan.NativeImageCacheRoot(), dry); src != 0 {
+		return src
+	}
 	if brc := runBuildCacheGC(out, errOut, plan.NativeImageCacheRoot(), dry); brc != 0 {
 		return brc
 	}
 	return rc
+}
+
+func runStepReap(out, errOut io.Writer, root string, dry bool) int {
+	ids, err := runnerbuild.ReapOrphanSteps(root, dry)
+	if err != nil {
+		fmt.Fprintf(errOut, "sklp clean light: build steps: %v\n", err)
+		return 1
+	}
+	if len(ids) == 0 {
+		return 0
+	}
+	verb := "stopped"
+	if dry {
+		verb = "would stop"
+	}
+	fmt.Fprintf(out, "build steps: %s %d left running by a dead publish: %s\n", verb, len(ids), strings.Join(ids, ", "))
+	return 0
 }
 
 // runCacheGC executes a collection pass and renders it. Split from the verb
