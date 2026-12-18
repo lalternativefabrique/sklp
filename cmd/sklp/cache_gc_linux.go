@@ -15,7 +15,8 @@ import (
 
 // runLightClean reclaims only what nothing uses: CI tool caches of deleted
 // checkouts then the least-recently-used ones over budget, runners over
-// budget, images unused for a week, and the publish build cache over budget.
+// budget, images unused for a week, the publish build cache over budget, and
+// toolchain versions and CI shared caches idle for 30 days.
 // Anything held by a live space, CI or build is kept.
 func runLightClean(out, errOut io.Writer, dry bool) int {
 	rc := runCacheGC(out, errOut, space.ToolcacheGCOpts{
@@ -35,7 +36,44 @@ func runLightClean(out, errOut io.Writer, dry bool) int {
 	if brc := runBuildCacheGC(out, errOut, plan.NativeImageCacheRoot(), dry); brc != 0 {
 		return brc
 	}
+	if trc := runStaleCacheGC(out, errOut, dry); trc != 0 {
+		return trc
+	}
 	return rc
+}
+
+func runStaleCacheGC(out, errOut io.Writer, dry bool) int {
+	shared, err := space.CollectIdleShared(dry)
+	if err != nil {
+		fmt.Fprintf(errOut, "sklp clean light: %v\n", err)
+		return 1
+	}
+	rc := reportStaleCache(out, errOut, "unused toolchains", space.CollectToolchains(space.ToolchainCacheDirs(), dry), dry)
+	if src := reportStaleCache(out, errOut, "idle CI shared cache", shared, dry); src != 0 {
+		rc = src
+	}
+	return rc
+}
+
+func reportStaleCache(out, errOut io.Writer, label string, res space.StaleCacheResult, dry bool) int {
+	verb := "reclaimed"
+	if dry {
+		verb = "would reclaim"
+	}
+	for _, e := range res.Removed {
+		fmt.Fprintf(out, "  %-48s %10s  unused since %s\n", e.Path, humanBytes(e.Size), e.LastUsed.Format("2006-01-02"))
+	}
+	fmt.Fprintf(out, "%s: %s %s from %d dir(s)\n", label, verb, humanBytes(res.FreedBytes), len(res.Removed))
+	if len(res.Errors) == 0 {
+		return 0
+	}
+	paths := make([]string, 0, len(res.Errors))
+	for p := range res.Errors {
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+	fmt.Fprintf(errOut, "sklp clean light: could not remove %s\n", strings.Join(paths, ", "))
+	return 1
 }
 
 func runStepReap(out, errOut io.Writer, root string, dry bool) int {
