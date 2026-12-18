@@ -336,7 +336,7 @@ func patchDeploy(root, defs map[string]any) {
 	spProps, _ := sp["properties"].(map[string]any)
 	delete(spProps, "Overrides")
 	for goName, key := range map[string]string{
-		"Ingress": "ingress", "Gateway": "gateway", "AllowEgress": "allow_egress",
+		"Ingress": "ingress", "Gateway": "gateway", "AllowEgress": "allow_egress", "Volumes": "volumes",
 		"Isolate": "isolate", "URL": "url", "TTL": "ttl", "Replicas": "replicas",
 	} {
 		if v, ok := spProps[goName]; ok {

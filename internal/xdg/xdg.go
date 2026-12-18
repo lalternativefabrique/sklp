@@ -13,6 +13,8 @@ package xdg
 import (
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 )
 
 // CacheRoot is sklp's cache base: $XDG_CACHE_HOME/sklp, or ~/.cache/sklp.
@@ -75,4 +77,38 @@ const DataRootEnv = "SKLP_DATA_ROOT"
 // happily keeps them in the cache).
 func DataRoot() string {
 	return os.Getenv(DataRootEnv)
+}
+
+// VolumeRootsEnv lists the node's extra volume disks as "name=/path" pairs
+// separated by commas. A volume declaring `disk: <name>` lives under that path
+// instead of DataRoot.
+const VolumeRootsEnv = "SKLP_VOLUME_ROOTS"
+
+func VolumeRoots() map[string]string {
+	roots := map[string]string{}
+	for _, pair := range strings.Split(os.Getenv(VolumeRootsEnv), ",") {
+		name, path, ok := strings.Cut(strings.TrimSpace(pair), "=")
+		if ok && name != "" && path != "" {
+			roots[name] = path
+		}
+	}
+	return roots
+}
+
+func VolumeRoot(disk string) (string, bool) {
+	root, ok := VolumeRoots()[disk]
+	return root, ok
+}
+
+func FormatVolumeRoots(roots map[string]string) string {
+	names := make([]string, 0, len(roots))
+	for name := range roots {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	pairs := make([]string, 0, len(names))
+	for _, name := range names {
+		pairs = append(pairs, name+"="+roots[name])
+	}
+	return strings.Join(pairs, ",")
 }

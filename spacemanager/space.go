@@ -257,9 +257,32 @@ func (c *DeployConfig) resolveNamed(spec SpaceSpec) ([]Service, error) {
 		if mapping, ok := spec.Ingress[r.name]; ok {
 			svc.Ports = []string{mapping}
 		}
+		svc.Volumes = withVolumeDisks(svc.Volumes, spec.Volumes)
 		out = append(out, svc)
 	}
 	return out, nil
+}
+
+// withVolumeDisks appends a "disk=<name>" option to each entry whose named
+// volume the space places on a declared disk.
+func withVolumeDisks(entries []string, disks map[string]SpaceVolumeSpec) []string {
+	for i, e := range entries {
+		if !isNamedVolume(e) {
+			continue
+		}
+		disk := disks[volumeName(e)].Disk
+		if disk == "" {
+			continue
+		}
+		name, rest, _ := strings.Cut(e, ":")
+		dst, opts, hasOpts := strings.Cut(rest, ":")
+		if hasOpts {
+			entries[i] = name + ":" + dst + ":" + opts + ",disk=" + disk
+		} else {
+			entries[i] = name + ":" + dst + ":disk=" + disk
+		}
+	}
+	return entries
 }
 
 // resolvedRoutes turns a named space's gateway.routes into ResolvedRoute values.

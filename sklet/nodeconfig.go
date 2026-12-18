@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -14,6 +15,8 @@ import (
 	"github.com/lalternativefabrique/sklp/spacemanager/mesh"
 	"gopkg.in/yaml.v3"
 )
+
+var volumeDiskNameRE = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 
 // NodeConfig is everything a node's agent unit is rendered from: the flags
 // `sklet agent` takes and the node-owned environment the supervisor reads.
@@ -25,6 +28,7 @@ type NodeConfig struct {
 	AdvertiseVia    string            `yaml:"advertise_via,omitempty"`
 	NodeRelayDomain string            `yaml:"node_relay_domain,omitempty"`
 	DataRoot        string            `yaml:"data_root,omitempty"`
+	VolumeRoots     map[string]string `yaml:"volume_roots,omitempty"`
 	ACMEEmail       string            `yaml:"acme_email,omitempty"`
 	OTLPEndpoint    string            `yaml:"otlp_endpoint,omitempty"`
 	Mesh            NodeMesh          `yaml:"mesh,omitempty"`
@@ -130,6 +134,14 @@ func (c *NodeConfig) validate() error {
 			return fmt.Errorf("node config: value %q cannot contain whitespace or quotes", v)
 		}
 	}
+	for name, path := range c.VolumeRoots {
+		if !volumeDiskNameRE.MatchString(name) {
+			return fmt.Errorf("node config: volume_roots: disk name %q must match %s", name, volumeDiskNameRE)
+		}
+		if !filepath.IsAbs(path) || strings.ContainsAny(path, " \t\n\"',=") {
+			return fmt.Errorf("node config: volume_roots.%s: %q must be an absolute path without whitespace, quotes, commas or '='", name, path)
+		}
+	}
 	if c.PublicNIC != nil {
 		if err := c.PublicNIC.Validate(); err != nil {
 			return fmt.Errorf("node config: %w", err)
@@ -180,6 +192,7 @@ func (c *NodeConfig) Environment() []string {
 		}
 	}
 	add(xdg.DataRootEnv, c.DataRoot)
+	add(xdg.VolumeRootsEnv, xdg.FormatVolumeRoots(c.VolumeRoots))
 	add("SKLP_GATEWAY_ACME_EMAIL", c.ACMEEmail)
 	add("OTEL_EXPORTER_OTLP_ENDPOINT", c.OTLPEndpoint)
 	add(spacemanager.TrustedRegistriesEnv, strings.Join(c.Policy.TrustedRegistries, ","))

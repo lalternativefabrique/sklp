@@ -386,9 +386,14 @@ func (s spaceScope) leftoverDirs() []string {
 	if _, err := os.Stat(dir); err == nil {
 		dirs = append(dirs, dir)
 	}
-	if data := filepath.Dir(s.volumesRoot()); !s.standalone() && data != dir {
-		if _, err := os.Stat(data); err == nil {
-			dirs = append(dirs, data)
+	if s.standalone() {
+		return dirs
+	}
+	for _, r := range s.volumeRoots() {
+		if data := filepath.Dir(r.path); data != dir {
+			if _, err := os.Stat(data); err == nil {
+				dirs = append(dirs, data)
+			}
 		}
 	}
 	return dirs

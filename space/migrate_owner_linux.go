@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/lalternativefabrique/sklp/space/ociproc"
 	"github.com/lalternativefabrique/sklp/space/spacenet"
@@ -38,23 +39,25 @@ func (s *Space) MigrateVolumeOwner(back bool) ([]string, error) {
 	if back {
 		from, to = rootID, 0
 	}
-	entries, err := os.ReadDir(s.volumesRoot())
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
-		return nil, err
-	}
 	var moved []string
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
+	for _, r := range s.scope.volumeRoots() {
+		entries, err := os.ReadDir(r.path)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return moved, err
 		}
-		p := filepath.Join(s.volumesRoot(), e.Name())
-		if err := spacenet.RetargetTreeOwner(p, from, to); err != nil {
-			return moved, fmt.Errorf("volume %s: %w", e.Name(), err)
+		for _, e := range entries {
+			if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+				continue
+			}
+			p := filepath.Join(r.path, e.Name())
+			if err := spacenet.RetargetTreeOwner(p, from, to); err != nil {
+				return moved, fmt.Errorf("volume %s: %w", e.Name(), err)
+			}
+			moved = append(moved, e.Name())
 		}
-		moved = append(moved, e.Name())
 	}
 	return moved, nil
 }

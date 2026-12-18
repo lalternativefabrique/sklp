@@ -168,6 +168,13 @@ func applyDesired(sup Supervisor, services []spacemanager.Service, metaIn spacem
 	for i := range spec.Services {
 		spacemanager.ApplyDefaultResources(&spec.Services[i].Resources)
 	}
+	volumesBySvc := make(map[string][]string, len(spec.Services))
+	for _, svc := range spec.Services {
+		volumesBySvc[svc.Name] = svc.Volumes
+	}
+	if err := space.ConsistentVolumeDisks(volumesBySvc); err != nil {
+		return ApplyResult{}, err
+	}
 	for _, svc := range spec.Services {
 		if err := validServiceName(svc.Name); err != nil {
 			return ApplyResult{}, err

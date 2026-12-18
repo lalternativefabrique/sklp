@@ -351,6 +351,22 @@
         "url": {
           "description": "routing URL template; \"${SPACE}\" is substituted.",
           "type": "string"
+        },
+        "volumes": {
+          "additionalProperties": {
+            "$ref": "#/$defs/SpaceVolumeSpec"
+          },
+          "description": "Volumes places named volumes on a disk the node declares in its\nvolume_roots; a volume not listed stays on the node's data root.",
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "SpaceVolumeSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "disk": {
+          "type": "string"
         }
       },
       "type": "object"
