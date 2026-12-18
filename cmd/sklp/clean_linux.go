@@ -24,7 +24,8 @@ func cleanCommand() cli.Command {
 		Short: "Free disk space: light (low impact), or by system: dev, ci, runners, publish, images, spaces, all (bare: sizes only)",
 		Long: "Without a scope, print what each scope holds, what removing it slows down, and delete nothing.\n\n" +
 			"  light    low impact: only what nothing uses (build steps of a dead publish, old CI caches and runners over budget, images unused\n" +
-			"           for a week, publish build cache over budget); safe while sklp dev, a CI or a publish runs\n" +
+			"           for a week, publish build cache over budget, toolchain versions unused for 30 days); safe while sklp dev, a CI\n" +
+			"           or a publish runs\n" +
 			"  dev      sklp dev Go/pnpm caches: the next sklp dev recompiles\n" +
 			"  ci       CI tool caches (Go, pnpm, cargo, CEF, skt tools): the next CIs run cold\n" +
 			"  runners  CI runner rootfs per space.yaml + orphaned processes: each repo's next CI rebuilds its runner\n" +

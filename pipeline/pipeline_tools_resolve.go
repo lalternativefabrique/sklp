@@ -202,6 +202,7 @@ func (r *toolResolver) resolveBinary(ctx context.Context, name, version string) 
 			return "", err
 		}
 		fmt.Fprintf(r.log, "[sklp] tools: %s -> %s\n", name, bin)
+		toolchain.MarkUsed(r.cacheDir, bin)
 		return filepath.Dir(bin), nil
 	}
 
@@ -219,6 +220,7 @@ func (r *toolResolver) resolveBinary(ctx context.Context, name, version string) 
 		return "", fmt.Errorf("toolchain: %q via skt: %w", name, err)
 	}
 	fmt.Fprintf(r.log, "[sklp] tools: %s -> %s (skt)\n", name, dir)
+	toolchain.MarkUsed(r.cacheDir, dir)
 	return dir, nil
 }
 
