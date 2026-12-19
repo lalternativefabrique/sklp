@@ -3,6 +3,7 @@ package space
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -57,9 +58,14 @@ func diskLabel(disk string) string {
 	return "disk " + disk
 }
 
+// holdsData counts a volume dir it cannot read as holding data: a subuid-owned
+// 0700 volume is unreadable from outside the space's namespace.
 func holdsData(dir string) bool {
 	entries, err := os.ReadDir(dir)
-	return err == nil && len(entries) > 0
+	if err != nil {
+		return !errors.Is(err, fs.ErrNotExist)
+	}
+	return len(entries) > 0
 }
 
 // refuseVolumeOnOtherDisk keeps a service from starting on an empty volume

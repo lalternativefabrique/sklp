@@ -125,3 +125,20 @@ func TestConsistentVolumeDisksRefusesTwoDisksForOneVolume(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestUnreadableVolumeCountsAsHoldingData(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a 0000 dir")
+	}
+	dir := filepath.Join(t.TempDir(), "pg")
+	if err := os.Mkdir(dir, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	if !holdsData(dir) {
+		t.Fatal("an unreadable volume dir must count as holding data")
+	}
+	if holdsData(filepath.Join(t.TempDir(), "missing")) {
+		t.Fatal("a missing dir holds no data")
+	}
+}
