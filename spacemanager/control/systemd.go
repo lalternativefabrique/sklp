@@ -86,6 +86,9 @@ func renderUnit(space, selfExe string, envFiles []string) string {
 	if dir := xdg.DataRoot(); dir != "" {
 		b.WriteString(fmt.Sprintf("Environment=%s=%s\n", xdg.DataRootEnv, dir))
 	}
+	if roots := os.Getenv(xdg.VolumeRootsEnv); roots != "" {
+		b.WriteString(fmt.Sprintf("Environment=%s=%s\n", xdg.VolumeRootsEnv, roots))
+	}
 	for _, env := range []string{wire.TrustedRegistriesEnv, wire.RequireImageDigestEnv} {
 		if v := os.Getenv(env); v != "" {
 			b.WriteString(fmt.Sprintf("Environment=%s=%s\n", env, v))

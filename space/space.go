@@ -471,7 +471,7 @@ func (s *Space) Start(ctx context.Context, svc DeployService) (int, error) {
 	// mounts. A bad volume spec fails the launch loudly rather than letting the
 	// service write its data into the read-only rootfs.
 	mounts := svc.DevMounts
-	if vols, verr := resolveVolumes(svc.Volumes, s.volumesRoot()); verr != nil {
+	if vols, verr := resolveVolumes(svc.Volumes, s.scope); verr != nil {
 		if plan != nil {
 			cnet.releaseAttach(plan)
 		}
@@ -1115,15 +1115,26 @@ func (s *Space) handNewVolumes(cnet *spaceNet, ident ociproc.Identity, svcName s
 	if !ok {
 		return
 	}
-	hand, foreign := volumesToHand(mounts, s.volumesRoot(), wantHost)
-	takeImageModes(append(hand, emptyOwnedVolumes(mounts, s.volumesRoot(), wantHost)...), mounts, imageTree)
+	var hand, foreign, emptyOwned []string
+	var used []string
+	for _, r := range s.scope.volumeRoots() {
+		h, f := volumesToHand(mounts, r.path, wantHost)
+		hand, foreign = append(hand, h...), append(foreign, f...)
+		emptyOwned = append(emptyOwned, emptyOwnedVolumes(mounts, r.path, wantHost)...)
+		if anyUnder(mounts, r.path) {
+			used = append(used, r.path)
+		}
+	}
+	takeImageModes(append(hand, emptyOwned...), mounts, imageTree)
 	child := s.childUserns && cnet != nil
 	if child {
-		if len(hand)+len(foreign) == 0 && !anyUnder(mounts, s.volumesRoot()) {
+		if len(hand)+len(foreign) == 0 && len(used) == 0 {
 			return
 		}
-		if err := s.openVolumePathToChild(cnet); err != nil {
-			fmt.Fprintf(os.Stderr, "[sklp deploy] service %q: open the volume path to the child root: %v\n", svcName, err)
+		for _, volumes := range used {
+			if err := s.openVolumePathToChild(cnet, volumes); err != nil {
+				fmt.Fprintf(os.Stderr, "[sklp deploy] service %q: open the volume path to the child root: %v\n", svcName, err)
+			}
 		}
 	}
 	if len(hand) > 0 {
@@ -1218,8 +1229,7 @@ func handVolumesShared(paths []string, hostUID, containerUID int) error {
 // the child root's group and 0710, the shared ones above them 0711, so any
 // uid may pass through by name and only the space's root enters the
 // space's own.
-func (s *Space) openVolumePathToChild(cnet *spaceNet) error {
-	volumes := s.volumesRoot()
+func (s *Space) openVolumePathToChild(cnet *spaceNet, volumes string) error {
 	spaceDir := filepath.Dir(volumes)
 	spacesDir := filepath.Dir(spaceDir)
 	for _, d := range []string{filepath.Dir(spacesDir), spacesDir} {

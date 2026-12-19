@@ -80,8 +80,9 @@ func TestValidateNamedVolume(t *testing.T) {
 // created (a runc bind-mount needs an existing source), order is preserved, and
 // each entry becomes an rw DevMount at its container destination.
 func TestResolveVolumes_CreatesHostDirs(t *testing.T) {
-	root := t.TempDir()
-	got, err := resolveVolumes([]string{"pgdata:/var/lib/postgresql/data", "natsdata:/data"}, root)
+	t.Setenv("SKLP_DATA_ROOT", t.TempDir())
+	t.Setenv("SKLP_VOLUME_ROOTS", "")
+	got, err := resolveVolumes([]string{"pgdata:/var/lib/postgresql/data", "natsdata:/data"}, newScope("app", t.TempDir()))
 	if err != nil {
 		t.Fatalf("resolveVolumes: %v", err)
 	}

@@ -107,7 +107,11 @@ func (s spaceScope) volumesRoot() string {
 }
 
 func (s spaceScope) isEmptyShellDir() bool {
-	for _, dir := range []string{s.runcStateRoot(), s.volumesRoot(), s.bundleRoot(), s.childRootfsDir()} {
+	dirs := []string{s.runcStateRoot(), s.bundleRoot(), s.childRootfsDir()}
+	for _, r := range s.volumeRoots() {
+		dirs = append(dirs, r.path)
+	}
+	for _, dir := range dirs {
 		if entries, err := os.ReadDir(dir); err == nil && len(entries) > 0 {
 			return false
 		}

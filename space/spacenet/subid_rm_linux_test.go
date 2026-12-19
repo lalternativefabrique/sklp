@@ -150,3 +150,34 @@ func seedSubidTree(tools subidTools, tree string) error {
 	}
 	return cmd.Wait()
 }
+
+func TestCopyTreeAsRootKeepsSubidOwners(t *testing.T) {
+	tools, ok := lookupSubidTools()
+	if !ok {
+		integtest.Demand(t, "newuidmap/newgidmap missing")
+		t.Skip("newuidmap/newgidmap missing; cannot map subuid range")
+	}
+	dir := t.TempDir()
+	tree := filepath.Join(dir, "vol")
+	if err := seedSubidTree(tools, tree); err != nil {
+		integtest.Demand(t, "subuid range seeding failed (no configured /etc/subuid?)")
+		t.Skipf("seed subuid tree: %v", err)
+	}
+	t.Cleanup(func() { _ = RemoveAllAsRoot(tree) })
+	src, err := os.Stat(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(dir, "copy")
+	t.Cleanup(func() { _ = RemoveAllAsRoot(dst) })
+	if err := CopyTreeAsRoot(tree, dst); err != nil {
+		t.Fatalf("CopyTreeAsRoot: %v", err)
+	}
+	got, err := os.Stat(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Sys().(*syscall.Stat_t).Uid != src.Sys().(*syscall.Stat_t).Uid || got.Mode() != src.Mode() {
+		t.Fatalf("copy owner/mode %d %v, source %d %v", got.Sys().(*syscall.Stat_t).Uid, got.Mode(), src.Sys().(*syscall.Stat_t).Uid, src.Mode())
+	}
+}

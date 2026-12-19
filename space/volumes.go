@@ -8,11 +8,15 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/lalternativefabrique/sklp/internal/xdg"
 )
 
 // volumeNameRE bounds a named volume to one path segment: "." and ".." would
 // otherwise join out of volumesRoot.
 var volumeNameRE = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]*$`)
+
+var volumeDiskRE = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 
 // ValidateNamedVolume accepts a `volumes:` entry only in the named form
 // "name:/ctr/path[:ro|rw]". A manifest describes an app, not the node: a host
@@ -20,7 +24,15 @@ var volumeNameRE = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]*$`)
 // the userns container root IS that user (its 0600 files included). Host binds
 // stay a runtime-internal facility for system-launched containers.
 func ValidateNamedVolume(entry string) error {
-	vm, err := parseVolume(entry, "/")
+	vm, err := parseVolumeOn(entry, func(disk string) (string, error) {
+		if disk == "" {
+			return "/", nil
+		}
+		if _, ok := xdg.VolumeRoot(disk); !ok {
+			return "", fmt.Errorf("disk %q is not declared by this node (volume_roots in its node config)", disk)
+		}
+		return "/", nil
+	})
 	if err != nil {
 		return err
 	}
@@ -44,6 +56,7 @@ type volumeMount struct {
 	destination string
 	named       bool
 	readOnly    bool
+	disk        string
 }
 
 // parseVolume resolves one docker-style `-v` entry into a volumeMount:
@@ -57,21 +70,34 @@ type volumeMount struct {
 // destination must be absolute. It is pure (no FS); resolveVolumes does the
 // mkdir.
 func parseVolume(entry, volumesRoot string) (volumeMount, error) {
+	return parseVolumeOn(entry, func(string) (string, error) { return volumesRoot, nil })
+}
+
+// parseVolumeOn is parseVolume with the root picked per disk: a named volume
+// may carry a "disk=<name>" option, which the node maps to one of its roots.
+func parseVolumeOn(entry string, rootOn func(disk string) (string, error)) (volumeMount, error) {
 	src, rest, ok := strings.Cut(entry, ":")
 	if !ok || src == "" || rest == "" {
 		return volumeMount{}, fmt.Errorf("invalid volume %q: want <name|host>:/container/path", entry)
 	}
-	// Optional trailing ":ro" / ":rw" mode after the destination.
-	dst, mode, hasMode := strings.Cut(rest, ":")
+	dst, opts, hasOpts := strings.Cut(rest, ":")
 	readOnly := false
-	if hasMode {
-		switch mode {
-		case "ro":
-			readOnly = true
-		case "rw":
-			readOnly = false
-		default:
-			return volumeMount{}, fmt.Errorf("invalid volume %q: unknown mode %q (want ro|rw)", entry, mode)
+	disk := ""
+	if hasOpts {
+		for _, opt := range strings.Split(opts, ",") {
+			switch {
+			case opt == "ro":
+				readOnly = true
+			case opt == "rw":
+				readOnly = false
+			case strings.HasPrefix(opt, "disk="):
+				disk = strings.TrimPrefix(opt, "disk=")
+				if !volumeDiskRE.MatchString(disk) {
+					return volumeMount{}, fmt.Errorf("invalid volume %q: disk %q must match %s", entry, disk, volumeDiskRE.String())
+				}
+			default:
+				return volumeMount{}, fmt.Errorf("invalid volume %q: unknown option %q (want ro, rw or disk=<name>)", entry, opt)
+			}
 		}
 	}
 	if dst == "" {
@@ -81,12 +107,19 @@ func parseVolume(entry, volumesRoot string) (volumeMount, error) {
 		return volumeMount{}, fmt.Errorf("invalid volume %q: container path %q must be absolute", entry, dst)
 	}
 	if strings.HasPrefix(src, "/") {
-		return volumeMount{hostPath: src, destination: dst, readOnly: readOnly}, nil // host bind
+		if disk != "" {
+			return volumeMount{}, fmt.Errorf("invalid volume %q: only a named volume can choose its disk", entry)
+		}
+		return volumeMount{hostPath: src, destination: dst, readOnly: readOnly}, nil
 	}
 	if !volumeNameRE.MatchString(src) {
 		return volumeMount{}, fmt.Errorf("invalid volume name %q in %q: want %s", src, entry, volumeNameRE.String())
 	}
-	return volumeMount{hostPath: filepath.Join(volumesRoot, src), destination: dst, named: true, readOnly: readOnly}, nil
+	root, err := rootOn(disk)
+	if err != nil {
+		return volumeMount{}, fmt.Errorf("volume %q: %w", src, err)
+	}
+	return volumeMount{hostPath: filepath.Join(root, src), destination: dst, named: true, readOnly: readOnly, disk: disk}, nil
 }
 
 // resolveVolumes parses every declared volume into an rw DevMount, creating
@@ -94,15 +127,20 @@ func parseVolume(entry, volumesRoot string) (volumeMount, error) {
 // missing). Ownership is settled afterwards by Space.handNewVolumes. A single
 // bad entry fails the whole set, so a service never launches with a silently
 // dropped volume writing into the read-only rootfs instead.
-func resolveVolumes(entries []string, volumesRoot string) ([]DevMount, error) {
+func resolveVolumes(entries []string, scope spaceScope) ([]DevMount, error) {
 	if len(entries) == 0 {
 		return nil, nil
 	}
 	out := make([]DevMount, 0, len(entries))
 	for _, e := range entries {
-		vm, err := parseVolume(e, volumesRoot)
+		vm, err := parseVolumeOn(e, scope.volumesRootOn)
 		if err != nil {
 			return nil, err
+		}
+		if vm.named {
+			if err := refuseVolumeOnOtherDisk(scope, vm); err != nil {
+				return nil, err
+			}
 		}
 		// An absolute host source that already exists as a FILE is a file bind
 		// (e.g. /etc/resolv.conf:/etc/resolv.conf:ro) — never mkdir over it.

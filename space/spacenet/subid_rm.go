@@ -35,7 +35,22 @@ const (
 	// recorded beside it, under envRmPath.
 	opOwners  = "owners"
 	envRmList = "SKLP_SUBID_RM_LIST"
+	// opCopy copies envRmPath to envRmTarget with cp -a, so numeric owners,
+	// modes, links and times survive.
+	opCopy      = "copy"
+	envRmTarget = "SKLP_SUBID_RM_TARGET"
 )
+
+// CopyTreeAsRoot copies src to dst, which must not exist, from inside a userns
+// mapping the whole subuid range: a space's files keep their owners and the
+// operator needs no privilege to read them.
+func CopyTreeAsRoot(src, dst string) error {
+	tools, ok := lookupSubidTools()
+	if !ok {
+		return fmt.Errorf("copy %q: subuid range unavailable (newuidmap/newgidmap missing): %w", src, os.ErrPermission)
+	}
+	return runInUserns(tools, opCopy, src, envRmTarget+"="+dst)
+}
 
 // RemoveAllAsRoot removes path, escalating into a userns only when needed. It
 // first tries a plain os.RemoveAll (operator-owned tree); on EACCES/EPERM it
@@ -323,6 +338,11 @@ func MaybeRunSubidRemove() {
 			err = chownTree(path, os.Getuid(), os.Getgid())
 		case opOwners:
 			err = applyOwnerList(path, os.Getenv(envRmList))
+		case opCopy:
+			out, cerr := exec.Command("cp", "-a", "--", path, os.Getenv(envRmTarget)).CombinedOutput()
+			if cerr != nil {
+				err = fmt.Errorf("%w: %s", cerr, strings.TrimSpace(string(out)))
+			}
 		case opRetarget:
 			from, ferr := strconv.Atoi(os.Getenv(envRmFrom))
 			to, terr := strconv.Atoi(os.Getenv(envRmTo))

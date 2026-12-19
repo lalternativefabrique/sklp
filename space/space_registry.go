@@ -538,14 +538,16 @@ func (r *runcRegistry) hasRunningContainer(name string) bool {
 // volumeNames lists the named volume directories materialised for a space
 // (spaces/<name>/volumes/*), so down -v / get can show what data is at stake.
 func (r *runcRegistry) volumeNames(name string) []string {
-	entries, err := os.ReadDir(r.scope(name).volumesRoot())
-	if err != nil {
-		return nil
-	}
 	var vols []string
-	for _, e := range entries {
-		if e.IsDir() {
-			vols = append(vols, e.Name())
+	for _, root := range r.scope(name).volumeRoots() {
+		entries, err := os.ReadDir(root.path)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
+				vols = append(vols, e.Name())
+			}
 		}
 	}
 	sort.Strings(vols)

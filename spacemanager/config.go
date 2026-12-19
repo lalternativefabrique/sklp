@@ -406,11 +406,19 @@ type SpaceSpec struct {
 	// east-west traffic on the space bridge stays untouched.
 	AllowEgress []string
 
+	// Volumes places named volumes on a disk the node declares in its
+	// volume_roots; a volume not listed stays on the node's data root.
+	Volumes map[string]SpaceVolumeSpec
+
 	// Mould fields, only meaningful on the "ephemeral" entry.
 	Isolate  string // "prefix" = prefix every service name with "<space>-".
 	URL      string // routing URL template; "${SPACE}" is substituted.
 	TTL      string // Go duration string; the space is torn down after it.
 	Replicas *int   // mould-wide replica override applied to every service.
+}
+
+type SpaceVolumeSpec struct {
+	Disk string `yaml:"disk"`
 }
 
 // SpaceGatewaySpec is the per-space `gateway:` block. For now it carries only
@@ -513,7 +521,7 @@ type ServiceOverride struct {
 // as a per-service override.
 var spaceMouldKeys = map[string]struct{}{
 	"isolate": {}, "url": {}, "ttl": {}, "replicas": {}, "ingress": {}, "gateway": {},
-	"allow_egress": {},
+	"allow_egress": {}, "volumes": {},
 }
 
 // UnmarshalYAML decodes a space entry, splitting the reserved mould keys
@@ -567,6 +575,8 @@ func (c *SpaceSpec) decodeMouldKey(key string, val *yaml.Node) error {
 		c.Gateway = &gw
 	case "allow_egress":
 		return val.Decode(&c.AllowEgress)
+	case "volumes":
+		return val.Decode(&c.Volumes)
 	}
 	return nil
 }
@@ -992,6 +1002,9 @@ func (c *DeployConfig) validate() error {
 		if _, err := normalizeAllowEgress(spec.AllowEgress); err != nil {
 			return fmt.Errorf("space %q: %w", name, err)
 		}
+		if err := c.validateSpaceVolumes(name, spec); err != nil {
+			return fmt.Errorf("space %q: %w", name, err)
+		}
 	}
 	for name, spec := range c.Jobs {
 		if spec.Image == "" {
@@ -1045,6 +1058,34 @@ func (c *DeployConfig) validate() error {
 // (certmagic) and the traefik singleton (its own lego-based dnsChallenge)
 // consume this same block — see validateGatewayModeACME in space.go, which no
 // longer restricts it to per-space mode now that traefik solves dns-01 too.
+var volumeDiskRE = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
+
+func (c *DeployConfig) validateSpaceVolumes(space string, spec SpaceSpec) error {
+	if len(spec.Volumes) == 0 {
+		return nil
+	}
+	if space == ephemeralKey {
+		return fmt.Errorf("volumes: a preview space keeps its volumes on the data root")
+	}
+	used := map[string]bool{}
+	for _, r := range c.runnables() {
+		for _, v := range r.spec.Volumes {
+			if isNamedVolume(v) {
+				used[volumeName(v)] = true
+			}
+		}
+	}
+	for vol, vs := range spec.Volumes {
+		if !used[vol] {
+			return fmt.Errorf("volumes: %q is not a named volume of any service or job", vol)
+		}
+		if !volumeDiskRE.MatchString(vs.Disk) {
+			return fmt.Errorf("volumes.%s.disk: %q must name a disk of the node (%s)", vol, vs.Disk, volumeDiskRE)
+		}
+	}
+	return nil
+}
+
 func (c *DeployConfig) validateACME() error {
 	if c.Gateway == nil || c.Gateway.ACME == nil || !c.Gateway.ACME.Enabled {
 		return nil

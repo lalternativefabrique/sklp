@@ -219,6 +219,14 @@ func RunHostSetup() int {
 		fmt.Printf("  ! no data root: %s is unset, so this node cannot store a space's volumes durably\n", xdg.DataRootEnv)
 		fmt.Printf("    a space declaring named volumes will be refused; point %s at the host data disk (e.g. /data/sklp)\n", xdg.DataRootEnv)
 	}
+	for disk, dir := range xdg.VolumeRoots() {
+		if err := ensureDataRoot(dir, hu, root); err != nil {
+			fmt.Printf("  ✗ volume disk %q at %s: %v\n", disk, dir, err)
+			ok = false
+		} else {
+			fmt.Printf("  ✓ volume disk %q at %s (volumes declaring disk: %s)\n", disk, dir, disk)
+		}
+	}
 
 	// 5. cgroup v2 + controller delegation. A cpu/memory cap on a space is
 	//    applied rootless through the user slice, which must delegate the
