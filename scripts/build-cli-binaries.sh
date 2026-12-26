@@ -124,6 +124,7 @@ chmod 0755 "${OUT_BASE}/${VERSION}/skt-linux-amd64"
 cp LICENSE "${OUT_BASE}/${VERSION}/sklp-LICENSE"
 cp THIRD_PARTY_NOTICES "${OUT_BASE}/${VERSION}/sklp-THIRD_PARTY_NOTICES"
 cp "$skt_src/LICENSE" "${OUT_BASE}/${VERSION}/skt-LICENSE"
+cp "$skt_src/THIRD_PARTY_NOTICES" "${OUT_BASE}/${VERSION}/skt-THIRD_PARTY_NOTICES"
 go run ./space/embed/gen -sources "${OUT_BASE}/${VERSION}/sklp-third-party-sources.tar"
 
 (cd "${OUT_BASE}/${VERSION}" && rm -f SHA256SUMS && sha256sum -- * > SHA256SUMS)
