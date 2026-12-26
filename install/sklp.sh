@@ -107,6 +107,7 @@ esac
 # --- version + next steps ---------------------------------------------------
 say ""
 "$INSTALL_DIR/sklp" version 2>/dev/null || true
+say "licenses, third-party software included: sklp licenses"
 say ""
 say "Next, on a Linux host that will run rootless spaces:"
 say "  sudo sklp host setup   # one-time: uidmap, subuid, lingering"

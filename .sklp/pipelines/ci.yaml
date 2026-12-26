@@ -18,6 +18,9 @@ scopes:
     - "go.mod"
     - "go.sum"
     - "space/embed/**"
+    - "LICENSE"
+    - "THIRD_PARTY_NOTICES"
+    - "scripts/build-cli-binaries.sh"
 
 steps:
   - name: vet

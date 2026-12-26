@@ -1,108 +1,77 @@
 // Command gen downloads the pinned OCI helper binaries (runc, slirp4netns)
 // into the embed package's bin/ dir and verifies each against its pinned
 // sha256. Invoked by `go generate ./space/embed/`.
+//
+// With -sources <file> it writes the source archives of those helpers to one
+// tar instead, which has to be published next to every binary embedding them.
 package main
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
+	"flag"
 	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
-	"time"
 
 	"github.com/lalternativefabrique/sklp/space/embed/meta"
+	"github.com/lalternativefabrique/sklp/space/embed/pinned"
+	"github.com/lalternativefabrique/sklp/space/embed/sources"
 )
 
 func main() {
-	if err := run(); err != nil {
+	out := flag.String("sources", "", "write the helpers' source archives to this tar file")
+	flag.Parse()
+	run := fetchHelpers
+	if *out != "" {
+		run = func(dir string) error { return writeSources(dir, *out) }
+	}
+	if err := generate(run); err != nil {
 		fmt.Fprintf(os.Stderr, "embed/gen: %v\n", err)
 		os.Exit(1)
 	}
 }
 
-func run() error {
+func generate(run func(embedDir string) error) error {
 	_, self, _, ok := runtime.Caller(0)
 	if !ok {
 		return fmt.Errorf("cannot resolve caller path")
 	}
-	dst := filepath.Join(filepath.Dir(filepath.Dir(self)), "bin")
+	return run(filepath.Dir(filepath.Dir(self)))
+}
+
+func fetchHelpers(embedDir string) error {
+	dst := filepath.Join(embedDir, "bin")
 	if err := os.MkdirAll(dst, 0o755); err != nil {
 		return err
 	}
-
 	for _, a := range meta.Assets {
-		out := filepath.Join(dst, a.Name)
-		if ok, _ := fileMatches(out, a.SHA256); ok {
-			fmt.Printf("embed/gen: %s up to date\n", a.Name)
-			continue
-		}
-		fmt.Printf("embed/gen: fetching %s from %s\n", a.Name, a.URL)
-		if err := download(a.URL, out, a.SHA256); err != nil {
+		fetched, err := pinned.Ensure(filepath.Join(dst, a.Name), a.URL, a.SHA256, 0o755)
+		if err != nil {
 			return fmt.Errorf("%s: %w", a.Name, err)
 		}
-		fmt.Printf("embed/gen: wrote %s (sha256 ok)\n", a.Name)
+		if fetched {
+			fmt.Printf("embed/gen: fetched %s from %s (sha256 ok)\n", a.Name, a.URL)
+		} else {
+			fmt.Printf("embed/gen: %s up to date\n", a.Name)
+		}
 	}
 	return nil
 }
 
-// download fetches url to path, verifies sha256, and chmods 0755. The temp
-// file is removed on any failure so a bad download never satisfies //go:embed.
-func download(url, path, want string) error {
-	client := &http.Client{Timeout: 120 * time.Second}
-	resp, err := client.Get(url)
+func writeSources(embedDir, out string) error {
+	dir, err := sources.Fetch(embedDir)
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("GET %s: status %s", url, resp.Status)
-	}
-
-	tmp := path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o755)
+	f, err := os.Create(out)
 	if err != nil {
 		return err
 	}
-	h := sha256.New()
-	if _, err := io.Copy(io.MultiWriter(f, h), resp.Body); err != nil {
+	if err := sources.WriteTar(f, dir, meta.Sources); err != nil {
 		f.Close()
-		os.Remove(tmp)
+		os.Remove(out)
 		return err
 	}
-	if err := f.Close(); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	if err := verifySHA256(hex.EncodeToString(h.Sum(nil)), want); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	return os.Rename(tmp, path)
-}
-
-// verifySHA256 reports a clear error when a downloaded asset's hash does not
-// match the pinned one.
-func verifySHA256(got, want string) error {
-	if got != want {
-		return fmt.Errorf("sha256 mismatch: got %s want %s", got, want)
-	}
-	return nil
-}
-
-// fileMatches reports whether path exists and hashes to want.
-func fileMatches(path, want string) (bool, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return false, err
-	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return false, err
-	}
-	return hex.EncodeToString(h.Sum(nil)) == want, nil
+	fmt.Printf("embed/gen: wrote %s\n", out)
+	return f.Close()
 }

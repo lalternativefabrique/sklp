@@ -42,6 +42,7 @@ Verbs:
   upgrade     Install a published sklet and restart the agent, rolling back
               if it does not stay up (no sudo once the launcher is installed)
   version     Print the sklet binary version
+  licenses    Print the license of sklet and of the software it contains
 
 Examples:
   sklet reconcile                      # poll and apply what Git declares

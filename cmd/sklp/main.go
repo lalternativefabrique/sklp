@@ -93,6 +93,7 @@ Verbs:
               down. '--dry-run' previews without deleting.
   runner      Build the project runner image from .sklp/space.yaml
   version     Print the sklp binary version (use -short for the bare tag)
+  licenses    Print the license of sklp and of the software it contains
   completion  Emit shell completion script (bash|zsh|fish)
 
 Examples:

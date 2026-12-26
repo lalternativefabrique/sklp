@@ -4,3 +4,6 @@ runc-*
 slirp4netns
 slirp4netns-*
 *.tmp
+
+# Source archives of the helpers, fetched by `gen -sources` and the notices generator.
+sources/archives/

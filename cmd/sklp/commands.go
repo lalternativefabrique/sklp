@@ -66,6 +66,7 @@ func rootCommand() cli.Command {
 			pid1Command(),
 			rawCmd("completion", "Emit shell completion script (bash | zsh | fish)", runCompletion),
 			versionCommand(),
+			licensesCommand(),
 			{
 				// Hidden: shells call this for dynamic stack/pipeline lists.
 				Name:    "__complete",

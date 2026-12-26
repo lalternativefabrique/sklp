@@ -6,8 +6,8 @@ It is not open source. Contributions are welcome, under the following rules.
 ## Pull requests only
 
 The only way to contribute is a pull request against `main` of the official
-repository. Publishing a modified version of sklp anywhere else is not a
-contribution and is not covered by the license.
+repository. The [license](LICENSE) lets you modify and redistribute sklp under
+its terms, but a modified version published elsewhere is not a contribution.
 
 ## Contributor License Agreement
 
@@ -30,5 +30,7 @@ review.
   files so we can agree on the design before you write it.
 - Code that follows the existing style: English only, minimal comments,
   `gofmt`.
+- After changing a dependency or an embedded helper, run `go generate .` to
+  refresh `THIRD_PARTY_NOTICES`.
 
 Maintainers may decline a contribution for any reason.

@@ -111,6 +111,7 @@ esac
 # --- version + next steps ---------------------------------------------------
 say ""
 "$INSTALL_DIR/sklet" version 2>/dev/null || true
+say "licenses, third-party software included: sklet licenses"
 say ""
 say "Next, on this node:"
 say "  sudo $INSTALL_DIR/sklet host setup   # one-time: uidmap, subuid, lingering"
