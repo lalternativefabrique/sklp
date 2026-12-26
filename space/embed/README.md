@@ -29,16 +29,22 @@ has a target. A binary built without the generate step fails at first use with
 
 ## Pinned versions
 
-| Binary       | Version  | Asset                  | Arch       |
-|--------------|----------|------------------------|------------|
-| runc         | v1.4.2   | `runc.amd64`           | amd64 only |
-| slirp4netns  | v1.3.4   | `slirp4netns-x86_64`   | amd64 only |
+| Binary       | Version  | Assets                                        |
+|--------------|----------|-----------------------------------------------|
+| runc         | v1.4.2   | `runc.amd64`, `runc.arm64`                    |
+| slirp4netns  | v1.3.4   | `slirp4netns-x86_64`, `slirp4netns-aarch64`   |
 
-Hashes live in `versions.go`. **amd64 only**: the runner is amd64-only. arm64
-support lands with the multi-arch milestone (add per-arch assets + an
-arch-tagged embed file).
+Hashes live in `meta/meta.go`.
 
 ## Build flow
 
 Any build that ships `sklp` or `sklet` runs `go generate ./space/embed/`
 first. Importing this module as a library needs nothing.
+
+## Changing a version
+
+slirp4netns is GPL-2.0-or-later and both helpers contain LGPL libraries, so
+their source code is published with every release. When a version changes in
+`meta/meta.go`, update `meta/sources.go` with the libraries that release was
+linked against, then run `go generate .` at the root to refresh
+`THIRD_PARTY_NOTICES`.

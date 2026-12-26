@@ -39,6 +39,7 @@ func rootCommand() cli.Command {
 			gatewayCommand(),
 			spaceCommand(),
 			versionCommand(),
+			licensesCommand(),
 			gcCommand(),
 			{
 				// Internal: the node runs it inside a restore job, configured

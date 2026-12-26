@@ -294,7 +294,14 @@ but you may not offer it to third parties as a hosted or embedded product that
 competes with the Licensor's paid versions. Each version converts to the
 Apache License 2.0 four years after its publication.
 
+The binaries contain third-party software under other licenses, including
+slirp4netns (GPL-2.0-or-later). `sklp licenses` prints them, and
+[THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES) lists them; the matching source code
+is published with each release as `sklp-third-party-sources.tar`.
+
 Contributions are accepted by pull request only, under the
 [Contributor License Agreement](CLA.md). See [CONTRIBUTING.md](CONTRIBUTING.md).
 
-For commercial licensing: contact@skalpai.dev
+To report a vulnerability, see [SECURITY.md](SECURITY.md).
+
+For commercial licensing: sylvain@messag.eco

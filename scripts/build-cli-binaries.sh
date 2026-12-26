@@ -36,6 +36,9 @@ OUT_BASE="dist/cli"
 # assets first so a clean checkout builds.
 go run ./space/embed/gen
 
+# A stale THIRD_PARTY_NOTICES stops the build before anything is published.
+go test -count=1 ./internal/notices ./space/embed/sources
+
 # name:package pairs — every binary the installers can fetch.
 BINARIES="sklp:./cmd/sklp sklet:./cmd/sklet sklp-relay-bridge:./cmd/sklp-relay-bridge"
 
@@ -115,6 +118,13 @@ echo "building ${OUT_BASE}/${VERSION}/skt-linux-amd64 from ${skt_src} ..."
 ( cd "$skt_src" && cargo build --release --locked --target x86_64-unknown-linux-gnu )
 cp "$skt_src/target/x86_64-unknown-linux-gnu/release/skt" "${OUT_BASE}/${VERSION}/skt-linux-amd64"
 chmod 0755 "${OUT_BASE}/${VERSION}/skt-linux-amd64"
+
+# The license of every binary above, and the source code the GPL and LGPL ask
+# for: neither may be published without these files next to it.
+cp LICENSE "${OUT_BASE}/${VERSION}/sklp-LICENSE"
+cp THIRD_PARTY_NOTICES "${OUT_BASE}/${VERSION}/sklp-THIRD_PARTY_NOTICES"
+cp "$skt_src/LICENSE" "${OUT_BASE}/${VERSION}/skt-LICENSE"
+go run ./space/embed/gen -sources "${OUT_BASE}/${VERSION}/sklp-third-party-sources.tar"
 
 (cd "${OUT_BASE}/${VERSION}" && rm -f SHA256SUMS && sha256sum -- * > SHA256SUMS)
 
