@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 )
 
@@ -22,7 +23,7 @@ func TestEnsure(t *testing.T) {
 	if _, err := Ensure(path, srv.URL, "0000", 0o644); err == nil {
 		t.Fatal("a mismatched hash must error")
 	}
-	if left, _ := filepath.Glob(path + "*"); len(left) != 0 {
+	if left, _ := os.ReadDir(filepath.Dir(path)); len(left) != 0 {
 		t.Fatalf("a rejected download left %v behind", left)
 	}
 
@@ -38,5 +39,41 @@ func TestEnsure(t *testing.T) {
 	}
 	if hits != 2 {
 		t.Fatalf("server hit %d times, want 2", hits)
+	}
+}
+
+func TestEnsureConcurrently(t *testing.T) {
+	const runs = 8
+	var arrived sync.WaitGroup
+	arrived.Add(runs)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		arrived.Done()
+		arrived.Wait()
+		_, _ = w.Write([]byte("hello"))
+	}))
+	defer srv.Close()
+	path := filepath.Join(t.TempDir(), "asset")
+
+	var done sync.WaitGroup
+	for range runs {
+		done.Add(1)
+		go func() {
+			defer done.Done()
+			if _, err := Ensure(path, srv.URL, helloSHA256, 0o755); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	done.Wait()
+
+	st, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Mode().Perm() != 0o755 {
+		t.Errorf("mode = %v, want 0755", st.Mode().Perm())
+	}
+	if left, _ := os.ReadDir(filepath.Dir(path)); len(left) != 1 {
+		t.Errorf("temp files left behind: %v", left)
 	}
 }

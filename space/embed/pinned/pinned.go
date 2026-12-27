@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"time"
 )
 
@@ -20,8 +21,9 @@ func Ensure(path, url, want string, mode os.FileMode) (bool, error) {
 	return true, download(url, path, want, mode)
 }
 
-// download removes its temp file on any failure, so a bad download never takes
-// the place of the pinned file.
+// download goes through a temp file of its own, so concurrent runs never share
+// one and a bad download never takes the place of the pinned file. The leading
+// dot keeps it out of a `go:embed` of the directory.
 func download(url, path, want string, mode os.FileMode) error {
 	client := &http.Client{Timeout: 5 * time.Minute}
 	resp, err := client.Get(url)
@@ -33,26 +35,26 @@ func download(url, path, want string, mode os.FileMode) error {
 		return fmt.Errorf("GET %s: status %s", url, resp.Status)
 	}
 
-	tmp := path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, mode)
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*")
 	if err != nil {
 		return err
 	}
+	defer os.Remove(f.Name())
 	h := sha256.New()
 	if _, err := io.Copy(io.MultiWriter(f, h), resp.Body); err != nil {
 		f.Close()
-		os.Remove(tmp)
 		return err
 	}
 	if err := f.Close(); err != nil {
-		os.Remove(tmp)
 		return err
 	}
 	if got := hex.EncodeToString(h.Sum(nil)); got != want {
-		os.Remove(tmp)
 		return fmt.Errorf("sha256 mismatch: got %s want %s", got, want)
 	}
-	return os.Rename(tmp, path)
+	if err := os.Chmod(f.Name(), mode); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), path)
 }
 
 func fileMatches(path, want string) (bool, error) {
