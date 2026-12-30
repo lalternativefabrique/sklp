@@ -71,8 +71,8 @@ func resolveRefDigest(cacheRoot, ref string) string {
 	return strings.TrimPrefix(readCachedDigest(cacheRoot, normalized, runtime.GOARCH), "sha256:")
 }
 
-// mountedLowerDigests is the set of digests currently held as an overlay
-// lowerdir by some process on this host.
+// mountedLowerDigests is the set of digests currently held by some process on
+// this host, as an overlay lowerdir or bound directly as its root.
 //
 // This is the guard that carries the whole collector: a roll in flight has two
 // legitimate generations — the retiring container still running on the old
@@ -101,6 +101,9 @@ func mountedLowerDigests(rootfsDir string) map[string]bool {
 			continue
 		}
 		for _, line := range strings.Split(string(b), "\n") {
+			if digest := boundRootfsDigest(line); digest != "" {
+				mounted[digest] = true
+			}
 			opts, ok := cutMountOption(line, "lowerdir=")
 			if !ok {
 				continue
@@ -130,6 +133,24 @@ func lowerDigest(lower, rootfsDir, spacesDir string) string {
 		parts := strings.Split(rest, sep)
 		if len(parts) >= 3 && parts[1] == "rootfs" {
 			return parts[2]
+		}
+	}
+	return ""
+}
+
+// boundRootfsDigest is the image digest a mountinfo line binds directly, or "".
+// A standalone container (the gateway) runs on the bare rootfs, with no overlay
+// to name it. The root field is relative to its filesystem, so the cache prefix
+// cannot be matched when the cache sits on its own disk.
+func boundRootfsDigest(line string) string {
+	fields := strings.Fields(line)
+	if len(fields) < 5 {
+		return ""
+	}
+	parts := strings.Split(strings.TrimSuffix(fields[3], "//deleted"), "/")
+	for i := len(parts) - 2; i >= 0; i-- {
+		if parts[i] == "rootfs" {
+			return parts[i+1]
 		}
 	}
 	return ""
